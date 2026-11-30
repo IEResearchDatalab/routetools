@@ -2,7 +2,8 @@
 """Compare native and temporally interpolated IFS ensemble forecasts.
 
 Wind maps show downsampled U/V vectors and component-wise errors. Wave maps
-show significant wave height, mean wave direction, mean wave period and scalar-field errors.
+show significant wave height, mean wave direction, mean wave period
+and scalar-field errors.
 
 Example
 -------
@@ -64,10 +65,11 @@ def _parse_args() -> argparse.ArgumentParser:
     input_group.add_argument("--wind-path", type=Path)
     input_group.add_argument("--wave-path", type=Path)
     parser.add_argument("--v-wind-path", type=Path)
-    parser.add_argument("--wave-variable",
+    parser.add_argument(
+        "--wave-variable",
         type=str,
         default="swh",
-        help="Variable name for wave field in GRIB file (default: swh)."
+        help="Variable name for wave field in GRIB file (default: swh).",
     )
     parser.add_argument(
         "--data-root",

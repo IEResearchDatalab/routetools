@@ -182,9 +182,7 @@ def _load_ensemble_variables(
     try:
         missing = set(dataset_variable_names) - set(ds.data_vars)
         if missing:
-            raise KeyError(
-                f"IFS forecast file is missing variables: {sorted(missing)}"
-            )
+            raise KeyError(f"IFS forecast file is missing variables: {sorted(missing)}")
 
         hours = lead_time_hours(ds)
         time_mask = hours <= max_hours
