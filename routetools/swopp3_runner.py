@@ -41,6 +41,7 @@ from routetools.swopp3_output import (
     file_a_name,
     file_a_row,
     file_b_name,
+    normalize_submission_curve,
     sailed_distance_nm,
     waypoint_times,
     write_file_a,
@@ -50,6 +51,7 @@ from routetools.weather import (
     DEFAULT_HS_LIMIT,
     DEFAULT_TWS_LIMIT,
     wave_penalty_smooth,
+    weather_limits_with_margin,
     weather_penalty,
     weather_penalty_smooth,
     wind_penalty_smooth,
@@ -598,6 +600,12 @@ def run_optimised_departure(
         )
         tws_limit = float(defaults_cmaes.pop("tws_limit", DEFAULT_TWS_LIMIT))
         hs_limit = float(defaults_cmaes.pop("hs_limit", DEFAULT_HS_LIMIT))
+        weather_safety_margin = float(
+            defaults_cmaes.pop("weather_safety_margin", 0.10)
+        )
+        effective_tws_limit, effective_hs_limit = weather_limits_with_margin(
+            tws_limit, hs_limit, weather_safety_margin
+        )
         weather_penalty_weight = float(
             defaults_cmaes.pop("weather_penalty_weight", 10.0)
         )
@@ -611,6 +619,11 @@ def run_optimised_departure(
         land_distance_epsilon = float(defaults_cmaes.pop("land_distance_epsilon", 1.0))
         land_clearance_cells = float(defaults_cmaes.pop("land_clearance_cells", 0.0))
         land_endpoint_margin = int(defaults_cmaes.pop("land_endpoint_margin", 0))
+        land_crossing_penalty = float(
+            defaults_cmaes.pop("land_crossing_penalty", 1e6)
+        )
+        defaults_cmaes["penalty"] = land_crossing_penalty
+        defaults_fms["penalty"] = land_crossing_penalty
         distance_penalty_weight = float(
             defaults_cmaes.pop("distance_penalty_weight", 0.0)
         )
@@ -639,8 +652,8 @@ def run_optimised_departure(
                 time_offset=(
                     objective_time_offset if time_offset is None else time_offset
                 ),
-                tws_limit=tws_limit,
-                hs_limit=hs_limit,
+                tws_limit=effective_tws_limit,
+                hs_limit=effective_hs_limit,
                 weather_penalty_weight=weather_penalty_weight,
                 weather_penalty_type=weather_penalty_type,
                 weather_penalty_sharpness=weather_penalty_sharpness,
@@ -660,8 +673,8 @@ def run_optimised_departure(
             "wavefield": wavefield,
             "wps": _wps,
             "spherical_correction": objective_spherical_correction,
-            "tws_limit": tws_limit,
-            "hs_limit": hs_limit,
+            "tws_limit": effective_tws_limit,
+            "hs_limit": effective_hs_limit,
             "weather_penalty_weight": weather_penalty_weight,
             "weather_penalty_type": weather_penalty_type,
             "weather_penalty_sharpness": weather_penalty_sharpness,
@@ -728,12 +741,11 @@ def run_optimised_departure(
             travel_time=objective_travel_time,
             spherical_correction=objective_spherical_correction,
             time_offset=objective_time_offset,
-            # TWS and Hs are soft objective penalties in BERS, not hard
-            # feasibility constraints. Land-increasing updates remain rolled
-            # back by optimize_fms independently of this flag.
-            enforce_weather_limits=False,
-            tws_limit=tws_limit,
-            hs_limit=hs_limit,
+            # Apply the same safety-adjusted limits used by the shared
+            # CMA-ES/FMS objective and reject newly violating FMS updates.
+            enforce_weather_limits=True,
+            tws_limit=effective_tws_limit,
+            hs_limit=effective_hs_limit,
             costfun=_penalized_rise_cost,
             costfun_kwargs=fms_costfun_kwargs,
             **defaults_fms,
@@ -1079,7 +1091,11 @@ def _append_case_output(
 
     fb_name = file_b_name(submission, casename, result.departure)
     times = waypoint_times(result.curve, result.departure, passage_hours)
-    write_file_b(result.curve, times, file_b_dir / fb_name)
+    write_file_b(
+        normalize_submission_curve(result.curve, case["route"]),
+        times,
+        file_b_dir / fb_name,
+    )
 
     row = file_a_row(
         departure=result.departure,
@@ -1122,7 +1138,11 @@ def _write_case_outputs(
         # File B
         fb_name = file_b_name(submission, casename, res.departure)
         times = waypoint_times(res.curve, res.departure, passage_hours)
-        write_file_b(res.curve, times, file_b_dir / fb_name)
+        write_file_b(
+            normalize_submission_curve(res.curve, case["route"]),
+            times,
+            file_b_dir / fb_name,
+        )
 
         # File A row
         rows.append(

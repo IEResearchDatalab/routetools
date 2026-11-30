@@ -337,17 +337,17 @@ class TestPenaltyNormalization:
 
     def test_wind_penalty_exact_value(self):
         """With constant wind, max(excess²) = excess² regardless of L."""
-        wf = _constant_windfield(25.0, 0.0)  # excess = 5
+        wf = _constant_windfield(25.0, 0.0)  # normalized excess = 5 / 20
         pen = wind_penalty_smooth(_make_curve(n_points=10), windfield=wf, weight=1.0)
-        # max of 9 identical values of 25.0 = 25.0
-        assert jnp.allclose(pen, 25.0, atol=1e-4)
+        # max of 9 identical values of (5 / 20)^2 = 0.0625
+        assert jnp.allclose(pen, 0.0625, atol=1e-4)
 
     def test_wave_penalty_exact_value(self):
         """With constant waves, max(excess²) = excess² regardless of L."""
-        wvf = _constant_wavefield(10.0)  # excess = 3
+        wvf = _constant_wavefield(10.0)  # normalized excess = 3 / 7
         pen = wave_penalty_smooth(_make_curve(n_points=10), wavefield=wvf, weight=1.0)
-        # max of 9 identical values of 9.0 = 9.0
-        assert jnp.allclose(pen, 9.0, atol=1e-4)
+        # max of 9 identical values of (3 / 7)^2 = 9 / 49
+        assert jnp.allclose(pen, 9.0 / 49.0, atol=1e-4)
 
 
 class TestTimeVariation:
@@ -469,9 +469,9 @@ class TestTimeVariation:
         )
         assert jnp.allclose(pen_no_time, 0.0)
         assert pen_with_time > 0
-        # Expected: excess = 30 - 20 = 10, one of 3 segments violates
-        # max(excess²) = 10² = 100, × penalty=1 × sharpness=1
-        assert jnp.allclose(pen_with_time, 100.0, atol=1e-3)
+        # Expected: normalized excess = (30 - 20) / 20 = 0.5
+        # max(normalized excess²) = 0.25, × penalty=1 × sharpness=1
+        assert jnp.allclose(pen_with_time, 0.25, atol=1e-3)
 
     def test_evaluate_weather_time_variation(self):
         """evaluate_weather reports correct max TWS with time info."""
@@ -596,5 +596,6 @@ class TestTimeOffset:
             penalty=1.0,
             sharpness=1.0,
         )
-        # Absolute midpoint times are 15, 25, 35. The max wind excess is 15.
-        assert jnp.allclose(pen, 15.0**2)
+        # Absolute midpoint times are 15, 25, 35. The max normalized wind
+        # excess is (35 - 20) / 20 = 0.75.
+        assert jnp.allclose(pen, 0.75**2)

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
+import numpy as np
 
 from routetools._cost.haversine import curve_distance_nm, waypoint_times_uniform
 
@@ -48,6 +49,7 @@ __all__ = [
     "write_file_b",
     "sailed_distance_nm",
     "waypoint_times",
+    "normalize_submission_curve",
 ]
 
 
@@ -99,6 +101,34 @@ def waypoint_times(
         If *curve* has no waypoints.
     """
     return waypoint_times_uniform(curve, departure, passage_hours)
+
+
+def normalize_submission_curve(
+    curve: jnp.ndarray,
+    corridor: str,
+) -> jnp.ndarray:
+    """Normalize unwrapped longitudes to the competition corridor convention.
+
+    Atlantic submissions use approximately ``[-80, 10]``; Pacific submissions
+    use the continuous ``[120, 240]`` representation. Both are within the
+    competition's accepted ``[-360, 360]`` longitude range.
+    """
+    result = np.asarray(curve, dtype=np.float64).copy()
+    if result.ndim != 2 or result.shape[1] != 2:
+        raise ValueError("curve must have shape (L, 2)")
+    if not np.all(np.isfinite(result)):
+        raise ValueError("curve contains non-finite coordinates")
+    if len(result) > 1:
+        result[:, 0] = np.rad2deg(np.unwrap(np.deg2rad(result[:, 0])))
+    bounds = {"atlantic": (-80.0, 10.0), "pacific": (120.0, 240.0)}[corridor]
+    shift = 360.0 * round((sum(bounds) / 2.0 - float(np.median(result[:, 0]))) / 360.0)
+    result[:, 0] += shift
+    outside_bounds = np.any(result[:, 0] < bounds[0] - 1e-4) or np.any(
+        result[:, 0] > bounds[1] + 1e-4
+    )
+    if outside_bounds:
+        raise ValueError(f"route longitudes are outside {corridor} bounds {bounds}")
+    return jnp.asarray(result, dtype=jnp.float32)
 
 
 def resolve_file_a_path(

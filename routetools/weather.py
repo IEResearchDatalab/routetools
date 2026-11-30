@@ -40,9 +40,22 @@ DEFAULT_TWS_LIMIT: float = 20.0
 DEFAULT_HS_LIMIT: float = 7.0
 """Maximum allowed significant wave height in m (SWOPP3 spec)."""
 
+
+def weather_limits_with_margin(
+    tws_limit: float = DEFAULT_TWS_LIMIT,
+    hs_limit: float = DEFAULT_HS_LIMIT,
+    safety_margin: float = 0.0,
+) -> tuple[float, float]:
+    """Return effective limits after applying a fractional safety margin."""
+    if not 0.0 <= safety_margin < 1.0:
+        raise ValueError("safety_margin must be in [0, 1)")
+    factor = 1.0 - float(safety_margin)
+    return float(tws_limit) * factor, float(hs_limit) * factor
+
 __all__ = [
     "DEFAULT_TWS_LIMIT",
     "DEFAULT_HS_LIMIT",
+    "weather_limits_with_margin",
     "RouteWeatherStats",
     "evaluate_weather",
     "weather_penalty",
@@ -386,7 +399,7 @@ def weather_penalty_smooth(
     Uses a squared ReLU ramp so that the penalty increases continuously
     as conditions worsen beyond the threshold.  For each segment:
 
-        ``penalty_i = sharpness · max(0, value - limit)²``
+        ``penalty_i = sharpness · max(0, (value - limit) / limit)²``
 
     The maximum over the segments of each route is scaled by ``penalty``,
     making the penalty independent of route resolution.
@@ -442,12 +455,12 @@ def weather_penalty_smooth(
     if windfield is not None:
         u10, v10 = windfield(mid_lon, mid_lat, t_mid)
         tws = jnp.sqrt(u10**2 + v10**2)
-        excess = jnp.maximum(tws - tws_limit, 0.0)
+        excess = jnp.maximum((tws - tws_limit) / tws_limit, 0.0)
         total = total + _safe_max(excess**2, axis=1) * sharpness
 
     if wavefield is not None:
         hs, _ = wavefield(mid_lon, mid_lat, t_mid)
-        excess = jnp.maximum(hs - hs_limit, 0.0)
+        excess = jnp.maximum((hs - hs_limit) / hs_limit, 0.0)
         total = total + _safe_max(excess**2, axis=1) * sharpness
 
     return total * penalty
@@ -473,7 +486,7 @@ def wind_penalty_smooth(
 
     For each segment where TWS exceeds ``tws_limit``:
 
-        ``penalty_i = max(0, TWS_i - tws_limit)²``
+        ``penalty_i = max(0, (TWS_i - tws_limit) / tws_limit)²``
 
     The maximum per-segment penalty of each route is scaled by ``weight``,
     making the penalty independent of route resolution.
@@ -510,7 +523,7 @@ def wind_penalty_smooth(
     )
     u10, v10 = windfield(mid_lon, mid_lat, t_mid)
     tws = jnp.sqrt(u10**2 + v10**2)
-    excess = jnp.maximum(tws - tws_limit, 0.0)
+    excess = jnp.maximum((tws - tws_limit) / tws_limit, 0.0)
     return weight * _safe_max(excess**2, axis=1)
 
 
@@ -531,7 +544,7 @@ def wave_penalty_smooth(
 
     For each segment where Hs exceeds ``hs_limit``:
 
-        ``penalty_i = max(0, Hs_i - hs_limit)²``
+        ``penalty_i = max(0, (Hs_i - hs_limit) / hs_limit)²``
 
     The maximum per-segment penalty of each route is scaled by ``weight``,
     making the penalty independent of route resolution.
@@ -567,5 +580,5 @@ def wave_penalty_smooth(
         time_offset=time_offset,
     )
     hs, _ = wavefield(mid_lon, mid_lat, t_mid)
-    excess = jnp.maximum(hs - hs_limit, 0.0)
+    excess = jnp.maximum((hs - hs_limit) / hs_limit, 0.0)
     return weight * _safe_max(excess**2, axis=1)

@@ -650,7 +650,7 @@ class TestRunOptimisedDeparture:
         assert captured["windfield"] is _zero_windfield
         assert jnp.allclose(captured["cmaes_cost"], jnp.array([38.0]))
         assert jnp.allclose(captured["fms_cost"], jnp.array([38.0]))
-        assert captured["enforce_weather_limits"] is False
+        assert captured["enforce_weather_limits"] is True
         assert captured["costfun_kwargs"] is not None
         assert captured["costfun_kwargs"]["windfield"] is _zero_windfield
         assert captured["costfun_kwargs"]["wavefield"] is not None
@@ -671,16 +671,16 @@ class TestRunOptimisedDeparture:
         assert captured["costfun_kwargs"]["weather_penalty_sharpness"] == pytest.approx(
             7.0
         )
-        assert captured["tws_limit"] == pytest.approx(19.0)
-        assert captured["hs_limit"] == pytest.approx(6.5)
+        assert captured["tws_limit"] == pytest.approx(17.1)
+        assert captured["hs_limit"] == pytest.approx(5.85)
         assert captured["travel_time"] == pytest.approx(354.0)
         assert captured["time_offset"] == pytest.approx(0.0)
         assert captured["spherical_correction"] is True
         assert captured["rise_calls"]
         assert captured["penalty_calls"]
         assert captured["penalty_calls"][-1]["spherical_correction"] is True
-        assert captured["penalty_calls"][-1]["tws_limit"] == pytest.approx(19.0)
-        assert captured["penalty_calls"][-1]["hs_limit"] == pytest.approx(6.5)
+        assert captured["penalty_calls"][-1]["tws_limit"] == pytest.approx(17.1)
+        assert captured["penalty_calls"][-1]["hs_limit"] == pytest.approx(5.85)
         assert captured["penalty_calls"][-1]["penalty"] == pytest.approx(12.0)
         assert captured["penalty_calls"][-1]["sharpness"] == pytest.approx(7.0)
         assert captured["wind_penalty_weights"] == [3.0, 3.0]

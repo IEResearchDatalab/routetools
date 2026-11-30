@@ -434,6 +434,7 @@ output_dir = "output/bers_revision_2024_final/bers"
 cmaes_output_dir = "output/bers_revision_2024_final/cmaes"
 dt_eval_minutes = 30.0
 weather_penalty_weight = 0.0
+weather_safety_margin = 0.10
 wind_penalty_weight = 50.0
 wave_penalty_weight = 50.0
 distance_penalty_weight = 0.0
