@@ -100,8 +100,101 @@ def _parse_args() -> argparse.ArgumentParser:
         type=Path,
         default=None,
     )
+    parser.add_argument(
+        "--error-distribution-output",
+        type=Path,
+        default=None,
+        help="Path for the static stacked error-distribution PNG.",
+    )
     parser.add_argument("--fps", type=int, default=4)
     return parser
+
+
+def _plot_error_distributions(
+    components_by_method: dict[str, dict[str, dict[float, np.ndarray]]],
+    component_names: tuple[str, ...],
+    methods: tuple[str, ...],
+    resolutions_h: tuple[float, ...],
+    valid_mask: np.ndarray,
+    variable_label: str,
+    unit: str,
+    output_path: Path,
+) -> None:
+    """Plot stacked signed errors over all valid forecast times and grid cells."""
+    fig, axes = plt.subplots(
+        1,
+        len(component_names),
+        figsize=(8 * len(component_names), 6),
+        squeeze=False,
+        constrained_layout=True,
+    )
+    colors = {
+        24.0: "tab:blue",
+        12.0: "tab:orange",
+        6.0: "tab:green",
+    }
+    styles = {"linear": "--", "cubic": "-"}
+
+    for ax, component_name in zip(axes[0], component_names, strict=True):
+        error_samples: dict[tuple[str, float], np.ndarray] = {}
+        for method in methods:
+            reference = components_by_method[method][component_name][3.0]
+            for resolution_h in resolutions_h:
+                estimate = components_by_method[method][component_name][resolution_h]
+                valid = valid_mask & np.isfinite(reference) & np.isfinite(estimate)
+                errors = (estimate - reference)[valid]
+                if errors.size == 0:
+                    raise ValueError(
+                        f"No valid error samples for {component_name}, "
+                        f"{resolution_h:g} h, {method}"
+                    )
+                error_samples[(method, resolution_h)] = errors
+
+        all_errors = np.concatenate(list(error_samples.values()))
+        error_min = float(np.min(all_errors))
+        error_max = float(np.max(all_errors))
+        if error_min == error_max:
+            padding = max(abs(error_min) * 0.05, 1e-6)
+            error_min -= padding
+            error_max += padding
+        bins = np.linspace(error_min, error_max, 121)
+
+        for method in methods:
+            for resolution_h in resolutions_h:
+                errors = error_samples[(method, resolution_h)]
+                bias = float(np.mean(errors))
+                median_absolute_error = float(np.median(np.abs(errors)))
+                p95_absolute_error = float(np.percentile(np.abs(errors), 95))
+                ax.hist(
+                    errors,
+                    bins=bins,
+                    density=True,
+                    histtype="step",
+                    linewidth=1.5,
+                    color=colors[resolution_h],
+                    linestyle=styles[method],
+                    label=(
+                        f"{resolution_h:g} h {method}: bias={bias:.3g}, "
+                        f"median |e|={median_absolute_error:.3g}, "
+                        f"P95 |e|={p95_absolute_error:.3g}"
+                    ),
+                )
+
+        ax.axvline(0.0, color="black", linewidth=1, alpha=0.7)
+        ax.set_xlabel(f"Interpolation error ({unit}; estimate - 3-hour reference)")
+        ax.set_ylabel("Probability density")
+        ax.set_title(f"{component_name} error distribution")
+        ax.grid(alpha=0.25)
+        ax.legend(fontsize="small")
+
+    total_samples = int(sum(samples.size for samples in error_samples.values()))
+    fig.suptitle(
+        f"IFS {variable_label}: errors stacked over all lead times and valid "
+        f"water-grid points (N={total_samples:,} per component)"
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=160)
+    plt.close(fig)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -300,6 +393,9 @@ def main(argv: list[str] | None = None) -> None:
 
     output_path = args.output or Path(f"output/{default_stem}.gif")
     csv_output_path = args.csv_output or Path(f"output/{default_stem}_rmse.csv")
+    error_distribution_path = args.error_distribution_output or Path(
+        f"output/{default_stem}_error_distribution.png"
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     csv_output_path.parent.mkdir(parents=True, exist_ok=True)
     with csv_output_path.open("w", newline="", encoding="utf-8") as csv_file:
@@ -369,6 +465,17 @@ def main(argv: list[str] | None = None) -> None:
                         valid_grid_cells[frame_index],
                     ]
                 writer.writerow(values)
+
+    _plot_error_distributions(
+        components_by_method,
+        component_names,
+        interpolation_methods,
+        comparison_resolutions,
+        common_valid,
+        variable_label,
+        unit,
+        error_distribution_path,
+    )
 
     lon_grid, lat_grid = np.meshgrid(lons, lats)
     fig = plt.figure(figsize=(16, 10), constrained_layout=True)
@@ -608,6 +715,7 @@ def main(argv: list[str] | None = None) -> None:
     plt.close(fig)
     print(f"Saved animation: {output_path}")
     print(f"Saved RMSE table: {csv_output_path}")
+    print(f"Saved error distribution: {error_distribution_path}")
 
 
 if __name__ == "__main__":
