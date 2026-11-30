@@ -35,9 +35,11 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 from matplotlib.artist import Artist
 
 from routetools.ifs.interpolation import (
+    masked_rmse,
     relative_rmse_percent,
     resample_field_at_resolutions,
     resample_wind_at_resolutions,
+    valid_interpolation_mask,
 )
 from routetools.ifs.loader import load_ensemble_waves, load_ensemble_wind
 
@@ -194,12 +196,16 @@ def main(argv: list[str] | None = None) -> None:
         components_by_method["linear"][component_names[0]][3.0],
         dtype=bool,
     )
+    for component_name in component_names:
+        common_valid &= valid_interpolation_mask(
+            components_by_method["linear"][component_name][3.0],
+        )
     for method in interpolation_methods:
         for component_name in component_names:
-            component_fields = components_by_method[method][component_name]
-            common_valid &= np.isfinite(component_fields[3.0])
             for resolution_h in comparison_resolutions:
-                common_valid &= np.isfinite(component_fields[resolution_h])
+                common_valid &= np.isfinite(
+                    components_by_method[method][component_name][resolution_h]
+                )
     valid_grid_cells = np.count_nonzero(common_valid, axis=(1, 2))
     if np.any(valid_grid_cells == 0):
         raise ValueError("No grid cells have valid data across methods and resolutions")
@@ -246,13 +252,10 @@ def main(argv: list[str] | None = None) -> None:
                 comparison_component = components_by_method[method][component_name][
                     resolution_h
                 ]
-                difference = np.where(
+                rmse_value = masked_rmse(
+                    reference_component,
+                    comparison_component,
                     common_valid,
-                    comparison_component - reference_component,
-                    0.0,
-                )
-                rmse_value = np.sqrt(
-                    np.sum(difference**2, axis=(1, 2)) / valid_grid_cells
                 )
                 rmse[method][resolution_h][component_name] = rmse_value
 

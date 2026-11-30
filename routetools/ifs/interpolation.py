@@ -23,10 +23,12 @@ __all__ = [
     "lead_time_hours",
     "load_ensemble_waves",
     "load_ensemble_wind",
+    "masked_rmse",
     "relative_rmse_percent",
     "resample_field_at_resolutions",
     "resample_wind_at_resolutions",
     "temporal_stride_for_resolution",
+    "valid_interpolation_mask",
 ]
 
 NATIVE_FORECAST_RESOLUTION_H = 3.0
@@ -56,6 +58,72 @@ def temporal_stride_for_resolution(
             "Target resolution must be an exact multiple of the source resolution"
         )
     return int(stride)
+
+
+def valid_interpolation_mask(
+    values: np.ndarray,
+) -> np.ndarray:
+    """Mask every grid cell with a missing value anywhere in the forecast.
+
+    This treats a spatial column containing any non-finite value as land or
+    otherwise unavailable for the whole evaluation period.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Original forecast values, with time on axis 0.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask with the same shape as *values*.
+    """
+    values = np.asarray(values)
+    if values.ndim < 2 or values.shape[0] == 0:
+        raise ValueError("Forecast values must have time and non-empty grid axes")
+    spatial_valid = np.all(np.isfinite(values), axis=0)
+    return np.broadcast_to(spatial_valid[None, ...], values.shape).copy()
+
+
+def masked_rmse(
+    reference: np.ndarray,
+    estimate: np.ndarray,
+    valid_mask: np.ndarray,
+) -> np.ndarray:
+    """Calculate per-time RMSE while excluding invalid values.
+
+    Parameters
+    ----------
+    reference : np.ndarray
+        Reference forecast values with time on axis 0.
+    estimate : np.ndarray
+        Interpolated values with the same shape as *reference*.
+    valid_mask : np.ndarray
+        Boolean evaluation mask with the same shape as the fields.
+
+    Returns
+    -------
+    np.ndarray
+        RMSE at each forecast time.
+    """
+    reference = np.asarray(reference)
+    estimate = np.asarray(estimate)
+    valid_mask = np.asarray(valid_mask, dtype=bool)
+    if reference.shape != estimate.shape or reference.shape != valid_mask.shape:
+        raise ValueError("Reference, estimate, and mask must have matching shapes")
+    if reference.ndim < 2:
+        raise ValueError("Fields must have time and grid axes")
+
+    valid = valid_mask & np.isfinite(reference) & np.isfinite(estimate)
+    axes = tuple(range(1, reference.ndim))
+    valid_counts = np.sum(valid, axis=axes)
+    if np.any(valid_counts == 0):
+        raise ValueError("Cannot calculate RMSE with no valid grid cells")
+    differences = np.where(valid, estimate - reference, 0.0)
+    return np.asarray(
+        np.sqrt(np.sum(differences**2, axis=axes) / valid_counts),
+        dtype=np.float64,
+    )
 
 
 def interpolate_field_cubic(
@@ -98,7 +166,10 @@ def _interpolate_field(
     ):
         raise ValueError("Target lead times must lie within the source lead-time range")
 
-    values = np.nan_to_num(np.asarray(values, dtype=np.float32), nan=0.0)
+    values = np.asarray(values, dtype=np.float32)
+    spatial_valid = np.all(np.isfinite(values), axis=0)
+    values = np.nan_to_num(values, nan=0.0)
+    values = np.where(np.asarray(spatial_valid)[None, ...], values, 0.0)
 
     target_indices = ((target_hours - source_hours[0]) / source_intervals[0]).astype(
         np.float32
@@ -134,7 +205,12 @@ def _interpolate_field(
             mode="nearest",
         )
 
-    return np.asarray(interpolated).reshape((len(target_hours), *values.shape[1:]))
+    result = np.asarray(interpolated).reshape((len(target_hours), *values.shape[1:]))
+    return np.where(
+        np.asarray(spatial_valid)[None, ...],
+        result,
+        np.float32(np.nan),
+    )
 
 
 def relative_rmse_percent(
@@ -172,20 +248,30 @@ def resample_field_at_resolutions(
         "cubic": interpolate_field_cubic,
     }[method]
     fields: dict[float, np.ndarray] = {}
+    spatial_valid = np.all(np.isfinite(values), axis=0)
     for resolution_h in resolutions_h:
         stride = temporal_stride_for_resolution(
             NATIVE_FORECAST_RESOLUTION_H,
             resolution_h,
         )
         if resolution_h == NATIVE_FORECAST_RESOLUTION_H:
-            fields[resolution_h] = values.copy()
+            fields[resolution_h] = np.where(
+                spatial_valid[None, ...],
+                values,
+                np.nan,
+            )
             continue
 
         source_hours = hours[::stride]
-        fields[resolution_h] = interpolation(
+        interpolated = interpolation(
             values[::stride],
             source_hours,
             hours,
+        )
+        fields[resolution_h] = np.where(
+            spatial_valid[None, ...],
+            interpolated,
+            np.nan,
         )
     return fields
 

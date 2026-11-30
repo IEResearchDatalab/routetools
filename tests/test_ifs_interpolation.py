@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import jax.numpy as jnp
 import numpy as np
@@ -13,9 +14,11 @@ from jax.scipy.ndimage import map_coordinates
 from routetools.ifs.interpolation import (
     interpolate_field_cubic,
     interpolate_field_linear,
+    masked_rmse,
     relative_rmse_percent,
     resample_wind_at_resolutions,
     temporal_stride_for_resolution,
+    valid_interpolation_mask,
 )
 from routetools.ifs.loader import load_ensemble_waves, load_ensemble_wind
 from routetools.interpolate import map_coordinates_cubic, prefilter_cubic
@@ -94,7 +97,7 @@ def test_linear_interpolation_matches_routing_default() -> None:
 
 
 def test_forecast_interpolation_matches_routing_b_spline_with_missing_values() -> None:
-    """Forecast resampling uses the routing spline and its zero fill for NaNs."""
+    """Cubic results mask whole grid cells containing any missing source value."""
     source_hours = np.array([0.0, 6.0, 12.0, 18.0, 24.0])
     values = np.array(
         [
@@ -109,7 +112,9 @@ def test_forecast_interpolation_matches_routing_b_spline_with_missing_values() -
 
     result = interpolate_field_cubic(values, source_hours, target_hours)
 
+    spatial_valid = np.all(np.isfinite(values), axis=0)
     filled_values = np.nan_to_num(values, nan=0.0)
+    filled_values = np.where(spatial_valid[None, ...], filled_values, 0.0)
     coefficients, npad = prefilter_cubic(filled_values)
     time_indices, lat_indices, lon_indices = np.meshgrid(
         target_hours / 6.0,
@@ -129,9 +134,11 @@ def test_forecast_interpolation_matches_routing_b_spline_with_missing_values() -
     expected = np.asarray(
         map_coordinates_cubic(coefficients, coordinates, npad=npad)
     ).reshape(result.shape)
+    expected = np.where(spatial_valid[None, ...], expected, np.nan)
 
-    np.testing.assert_allclose(result, expected, atol=1e-5)
-    assert np.all(np.isfinite(result))
+    np.testing.assert_allclose(result, expected, atol=1e-5, equal_nan=True)
+    assert np.all(np.isfinite(result[:, 0, 0]))
+    assert np.all(np.isnan(result[:, 0, 1:]))
 
 
 def test_cubic_interpolation_rejects_nonuniform_source_hours() -> None:
@@ -142,6 +149,64 @@ def test_cubic_interpolation_rejects_nonuniform_source_hours() -> None:
             np.array([0.0, 6.0, 15.0]),
             np.array([0.0, 3.0, 6.0]),
         )
+
+
+def test_valid_interpolation_mask_excludes_entire_missing_grid_cells() -> None:
+    """A cell with a missing value is excluded at every forecast time."""
+    values = np.array(
+        [
+            [[1.0, 1.0, 1.0]],
+            [[2.0, np.nan, 2.0]],
+            [[np.nan, 3.0, 3.0]],
+            [[4.0, 4.0, 4.0]],
+            [[5.0, 5.0, 5.0]],
+        ]
+    )
+
+    valid = valid_interpolation_mask(values)
+
+    np.testing.assert_array_equal(
+        valid[:, 0, :],
+        [
+            [False, False, True],
+            [False, False, True],
+            [False, False, True],
+            [False, False, True],
+            [False, False, True],
+        ],
+    )
+
+
+def test_masked_rmse_ignores_missing_and_masked_out_values() -> None:
+    """NaNs and masked cells do not contribute to the RMSE or its denominator."""
+    reference = np.array([[[1.0, np.nan], [3.0, 4.0]]])
+    estimate = np.array([[[2.0, 1000.0], [5.0, np.nan]]])
+    valid_mask = np.ones_like(reference, dtype=bool)
+
+    result = masked_rmse(reference, estimate, valid_mask)
+
+    np.testing.assert_allclose(result, [np.sqrt(2.5)])
+
+
+@pytest.mark.parametrize("method", ["linear", "cubic"])
+def test_resampling_masks_missing_grid_cells_at_all_resolutions(
+    method: Literal["linear", "cubic"],
+) -> None:
+    """Land/missing cells stay masked in native and interpolated fields."""
+    hours = np.arange(0.0, 25.0, 3.0)
+    values = np.broadcast_to(hours[:, None, None], (len(hours), 2, 2)).copy()
+    values[2, 0, 0] = np.nan
+
+    fields = resample_wind_at_resolutions(
+        hours,
+        values,
+        np.ones_like(values),
+        method=method,
+    )
+
+    for u_field, _v_field in fields.values():
+        assert np.all(np.isnan(u_field[:, 0, 0]))
+        assert np.all(np.isfinite(u_field[:, 1, 1]))
 
 
 def test_resample_contains_native_and_coarse_fields() -> None:
