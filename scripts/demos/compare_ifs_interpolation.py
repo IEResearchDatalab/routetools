@@ -2,7 +2,7 @@
 """Compare native and temporally interpolated IFS ensemble forecasts.
 
 Wind maps show downsampled U/V vectors and component-wise errors. Wave maps
-show significant wave height and scalar-field errors.
+show significant wave height, mean wave direction, mean wave period and scalar-field errors.
 
 Example
 -------
@@ -11,10 +11,18 @@ Wind comparison::
 uv run scripts/demos/compare_ifs_interpolation.py --field wind \
     --date 20250101 --cycle 00
 
-Significant wave height comparison::
+Significant wave height comparison (default)::
 
 uv run scripts/demos/compare_ifs_interpolation.py --field waves \
-    --date 20250101 --cycle 00
+    --date 20250101 --cycle 00 --wave-variable swh
+
+Mean wave direction comparison::
+uv run scripts/demos/compare_ifs_interpolation.py --field waves \
+    --date 20250101 --cycle 00 --wave-variable mwd
+
+Mean wave period comparison::
+uv run scripts/demos/compare_ifs_interpolation.py --field waves \
+    --date 20250101 --cycle 00 --wave-variable mwp
 
 The shared GRIB root defaults to ``/home/SHARED/weather-routing-data/ensambles``.
 Use ``--lon-min``, ``--lon-max``, ``--lat-min``, and ``--lat-max`` to crop the
@@ -47,7 +55,7 @@ from routetools.ifs.loader import load_ensemble_waves, load_ensemble_wind
 def _parse_args() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare IFS ensemble wind or significant wave height at "
+            "Compare IFS ensemble wind or waves variables at "
             "24-, 12-, 6-, and 3-hour temporal resolutions using both "
             "routing linear and cubic interpolation."
         )
@@ -56,6 +64,11 @@ def _parse_args() -> argparse.ArgumentParser:
     input_group.add_argument("--wind-path", type=Path)
     input_group.add_argument("--wave-path", type=Path)
     parser.add_argument("--v-wind-path", type=Path)
+    parser.add_argument("--wave-variable",
+        type=str,
+        default="swh",
+        help="Variable name for wave field in GRIB file (default: swh)."
+    )
     parser.add_argument(
         "--data-root",
         type=Path,
@@ -153,10 +166,20 @@ def main(argv: list[str] | None = None) -> None:
             for method in interpolation_methods
         }
         component_names: tuple[str, ...] = ("Hs",)
-        unit = "m"
-        variable_label = "wave height"
-        relative_error_title = "RMSE relative to mean reference wave height"
-        default_stem = "ifs_wave_interpolation"
+        match args.wave_variable:
+            case "swh":
+                unit = "m"
+                variable_label = "significant wave height"
+                relative_error_title = "RMSE relative to reference RMS"
+            case "mwd":
+                unit = "degrees"
+                variable_label = "mean wave direction"
+                relative_error_title = "RMSE relative to reference RMS"
+            case "mwp":
+                unit = "s"
+                variable_label = "mean wave period"
+                relative_error_title = "RMSE relative to reference RMS"
+        default_stem = f"ifs_wave_interpolation_{args.wave_variable}"
     else:
         hours, lats, lons, u, v = load_ensemble_wind(
             input_path,
@@ -371,6 +394,16 @@ def main(argv: list[str] | None = None) -> None:
     if is_wave:
         reference = components_by_method["cubic"]["Hs"][3.0]
         vmax = float(np.nanpercentile(reference, 99))
+        match args.wave_variable:
+            case "swh":
+                variable_label = "significant wave height"
+                unit = "m"
+            case "mwd":
+                variable_label = "mean wave direction"
+                unit = "degrees"
+            case "mwp":
+                variable_label = "mean wave period"
+                unit = "s"
         for ax, resolution_h, title in zip(
             map_axes,
             panel_resolutions,
@@ -393,7 +426,7 @@ def main(argv: list[str] | None = None) -> None:
         fig.colorbar(
             images[0],
             ax=map_axes[:3],
-            label=f"Significant wave height ({unit})",
+            label=f"{variable_label} ({unit})",
             shrink=0.9,
         )
     else:
