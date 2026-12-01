@@ -248,7 +248,7 @@ def test_optimised_route_gets_the_weather(tmp_path):
         popsize=4,
         maxfevals=16,
         fms_maxfevals=5,
-        seed=1,  # pycma reads 0 as "seed from the clock"
+        seed=1,  # any fixed seed
         verbosity=0,
     )
     # In the longitude range of the Pacific ERA5 files (120 to 240 E), and
