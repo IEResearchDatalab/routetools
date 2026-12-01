@@ -97,6 +97,14 @@ def evaluate_route_energy(
     -------
     tuple[float, float, float]
         ``(energy_mwh, max_tws_mps, max_hs_m)``.
+
+    Notes
+    -----
+    A track written in ``[-180, 180]`` is first made continuous across the
+    antimeridian, keeping its first waypoint (see
+    :func:`routetools._cost.haversine.unwrap_curve_longitudes`).  The field
+    closures may therefore receive longitudes beyond 180 or below -180; the
+    ERA5 closures map them onto their grid.
     """
     if predict_power_batch is None:
         raise ModuleNotFoundError(
@@ -657,7 +665,10 @@ def cost_function_rise(
     gradient-based optimisation in the future.
 
     Each segment takes ``dt = travel_time / (L-1)``.  Wind and waves are
-    sampled at each segment midpoint at its corresponding timestamp.
+    sampled at each segment midpoint at its corresponding timestamp.  The
+    midpoints are taken from the raw longitudes, so the curves must be
+    continuous across the antimeridian (see
+    :func:`routetools._cost.haversine.unwrap_curve_longitudes`).
 
     Parameters
     ----------

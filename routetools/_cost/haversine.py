@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta
+from typing import TypeVar
 
 import jax.numpy as jnp
 import numpy as np
@@ -34,8 +35,8 @@ def haversine_meters_components(
 
     The longitude difference is wrapped to ``[-180, 180]`` degrees, so a
     segment that crosses the antimeridian (for example from 179.5 to -179.5)
-    is measured the short way round.  Differences already in that range are
-    used unchanged, bit for bit.
+    is measured the short way round.  Inside that range the wrapped
+    difference equals the raw one and its gradient is 1.
     """
     # Convert from degrees to radians
     phi1, phi2 = jnp.radians(lat1), jnp.radians(lat2)
@@ -49,7 +50,10 @@ def haversine_meters_components(
     return dx, dy
 
 
-def unwrap_curve_longitudes(curve: jnp.ndarray) -> jnp.ndarray:
+_Curve = TypeVar("_Curve", np.ndarray, jnp.ndarray)
+
+
+def unwrap_curve_longitudes(curve: _Curve) -> _Curve:
     """Return *curve* with longitudes continuous across the antimeridian.
 
     Tracks written in ``[-180, 180]`` jump by about 360 degrees where they
@@ -58,23 +62,44 @@ def unwrap_curve_longitudes(curve: jnp.ndarray) -> jnp.ndarray:
     longitude.  A track with no step larger than 180 degrees is returned
     unchanged, as are tracks with non-finite longitudes.
 
+    The JAX cost functions (``cost_function_rise`` and the weather
+    penalties) sample the weather at the midpoint of the raw longitudes, so
+    a curve passed to them, or to FMS, must be continuous: unwrap it with
+    this function first.  It runs on the host, so it cannot be called under
+    ``jax.jit``.
+
     Parameters
     ----------
-    curve : jnp.ndarray
+    curve : np.ndarray or jnp.ndarray
         Waypoints with shape ``(L, 2)`` in ``(lon, lat)`` degrees.
 
     Returns
     -------
-    jnp.ndarray
-        The same waypoints with continuous longitudes.
+    np.ndarray or jnp.ndarray
+        The same waypoints with continuous longitudes, of the same array
+        type and dtype as *curve*.
+
+    Raises
+    ------
+    ValueError
+        If *curve* is not a single track of shape ``(L, 2)``.
     """
+    if curve.ndim != 2 or curve.shape[1] != 2:
+        raise ValueError(
+            f"curve must have shape (L, 2), got {tuple(curve.shape)}; "
+            "unwrap a batch one route at a time"
+        )
     lon = np.asarray(curve[:, 0])
     if lon.size < 2 or not np.all(np.isfinite(lon)):
         return curve
-    unwrapped = np.unwrap(lon, period=360.0)
+    unwrapped = np.unwrap(lon, period=360.0).astype(lon.dtype)
     if np.array_equal(unwrapped, lon):
         return curve
-    return jnp.asarray(curve).at[:, 0].set(unwrapped.astype(lon.dtype))
+    if isinstance(curve, np.ndarray):
+        result = curve.copy()
+        result[:, 0] = unwrapped
+        return result
+    return curve.at[:, 0].set(unwrapped)
 
 
 def haversine_distance_from_curve(curve: jnp.ndarray) -> jnp.ndarray:

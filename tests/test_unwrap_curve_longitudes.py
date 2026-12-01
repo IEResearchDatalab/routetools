@@ -2,6 +2,7 @@
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from routetools._cost.haversine import unwrap_curve_longitudes
 
@@ -21,7 +22,25 @@ def test_westward_crossing_goes_below_minus_180():
 
 def test_continuous_track_is_returned_unchanged():
     curve = jnp.array([[140.0, 35.0], [200.0, 45.0], [239.0, 34.0]], jnp.float32)
-    assert unwrap_curve_longitudes(curve) is curve
+    got = unwrap_curve_longitudes(curve)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(curve))
+    assert got.dtype == jnp.float32
+
+
+def test_numpy_input_gives_numpy_output_in_float64():
+    curve = np.array([[179.98765432, 40.0], [-179.98765432, 41.0]])
+    got = unwrap_curve_longitudes(curve)
+    assert isinstance(got, np.ndarray)
+    assert got.dtype == np.float64
+    assert got[0, 0] == curve[0, 0]
+    assert got[1, 0] == curve[1, 0] + 360.0
+    np.testing.assert_array_equal(curve[:, 0], [179.98765432, -179.98765432])
+
+
+@pytest.mark.parametrize("shape", [(2, 3, 2), (4,), (3, 3)])
+def test_other_shapes_are_rejected(shape):
+    with pytest.raises(ValueError, match=r"shape \(L, 2\)"):
+        unwrap_curve_longitudes(jnp.zeros(shape))
 
 
 def test_non_finite_track_is_returned_unchanged():

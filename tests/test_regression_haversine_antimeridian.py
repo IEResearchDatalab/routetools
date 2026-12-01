@@ -30,7 +30,7 @@ def test_gradient_across_the_antimeridian_matches_the_unwrapped_segment():
 
     wrapped = jnp.array([[179.5, 30.0], [-179.5, 30.5]])
     unwrapped = jnp.array([[179.5, 30.0], [180.5, 30.5]])
-    # float32: the wrapped difference loses about 5 digits to cancellation
+    # float32: the wrapped difference loses a digit or two to cancellation
     assert float(length(wrapped)) == pytest.approx(float(length(unwrapped)), rel=1e-4)
     grad_w = jax.grad(length)(wrapped)
     grad_u = jax.grad(length)(unwrapped)

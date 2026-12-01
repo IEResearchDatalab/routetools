@@ -329,9 +329,10 @@ def _read_track_curve(track_path: Path) -> jnp.ndarray:
         for row in reader:
             lats.append(float(row["lat_deg"]))
             lons.append(float(row["lon_deg"]))
-    # Other teams write longitudes in [-180, 180]: make the track continuous
-    # across the antimeridian, keeping the first waypoint (the departure port)
-    # where it is, as routetools' own tracks are.
+    # routetools writes its tracks with continuous longitudes, so this is a
+    # no-op for them; it keeps the reader right for a track written in
+    # [-180, 180], which the cost function would sample at the wrong
+    # midpoint where it crosses the antimeridian.
     return unwrap_curve_longitudes(
         jnp.stack(
             [

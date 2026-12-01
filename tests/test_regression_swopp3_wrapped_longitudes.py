@@ -58,3 +58,10 @@ def test_bearing_across_the_antimeridian_points_east():
 
     bearing = segment_bearings_deg(jnp.array([[179.5, 30.0], [-179.5, 30.0]]))
     assert float(bearing[0]) == pytest.approx(90.0, abs=1e-6)
+
+
+def test_bearing_across_the_antimeridian_points_west():
+    from routetools.cost import segment_bearings_deg
+
+    bearing = segment_bearings_deg(jnp.array([[-179.5, 30.0], [179.5, 30.0]]))
+    assert float(bearing[0]) == pytest.approx(270.0, abs=1e-6)
