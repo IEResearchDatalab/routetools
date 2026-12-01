@@ -10,6 +10,14 @@ resolution-markers = [
     "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'AMD64' and platform_machine != 'ARM64' and sys_platform == 'win32') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
 ]
 
+[manifest]
+build-constraints = [
+    { name = "cmake", specifier = "<4.6" },
+    { name = "cython", specifier = "<3.4" },
+    { name = "scikit-build", specifier = "<0.20" },
+    { name = "setuptools", specifier = "<85" },
+]
+
 [[package]]
 name = "affine"
 version = "2.4.0"

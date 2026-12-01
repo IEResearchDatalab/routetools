@@ -104,9 +104,13 @@ Install package and pinned dependencies with the [`uv`](https://docs.astral.sh/u
 
    This installs `swopp3-performance-model` 1.1.0 from RISE Maritime's public
    release, which `tests/test_parametric_model.py` uses as the reference for
-   `routetools.performance`. The release has wheels for Linux (x86_64) and
-   Windows (x64) only: on other platforms the extra installs nothing and those
-   tests are skipped.
+   `routetools.performance`. The release has wheels for Linux x86_64 (glibc)
+   and Windows x64 only: on macOS and ARM machines the extra installs nothing
+   and those tests are skipped, and on musl Linux (e.g. Alpine) it cannot be
+   installed.
+
+   `uv sync` keeps only the extras it is given, so list every extra you use,
+   for instance `uv sync --extra h3 --extra swopp3`.
 
 5. Run any command or Python script with `uv run`, for instance:
 
