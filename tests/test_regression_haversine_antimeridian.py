@@ -15,7 +15,6 @@ from routetools._cost.haversine import (
 )
 
 
-@pytest.mark.xfail(strict=True, reason="bug: no longitude wrap in the components")
 def test_segment_across_the_antimeridian_is_short():
     wrapped = jnp.array([[179.5, 30.0], [-179.5, 30.0]])
     got_km = float(haversine_distance_from_curve(wrapped)[0]) / 1000
@@ -23,7 +22,6 @@ def test_segment_across_the_antimeridian_is_short():
     assert got_km == pytest.approx(true_km, abs=1.0)
 
 
-@pytest.mark.xfail(strict=True, reason="bug: no longitude wrap in the components")
 def test_gradient_across_the_antimeridian_matches_the_unwrapped_segment():
     import jax
 

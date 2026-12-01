@@ -26,7 +26,6 @@ def pacific_routes():
     return unwrapped, wrapped
 
 
-@pytest.mark.xfail(strict=True, reason="bug: no longitude wrap in the distance")
 def test_wrapped_track_has_the_same_distance(pacific_routes):
     unwrapped, wrapped = pacific_routes
     assert sailed_distance_nm(wrapped) == pytest.approx(
@@ -34,7 +33,6 @@ def test_wrapped_track_has_the_same_distance(pacific_routes):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug: no longitude wrap in the energy")
 def test_wrapped_track_has_the_same_calm_water_energy(pacific_routes):
     unwrapped, wrapped = pacific_routes
     energy_wrapped = evaluate_energy(wrapped, None, 583, wps=False)[0]
@@ -48,7 +46,6 @@ def _east_wind(lon, lat, t):
     return jnp.where(east, 10.0, 0.0), jnp.zeros_like(lat)
 
 
-@pytest.mark.xfail(strict=True, reason="bug: weather sampled near lon 0 at the jump")
 def test_wrapped_track_samples_the_same_weather(pacific_routes):
     unwrapped, wrapped = pacific_routes
     energy_wrapped = evaluate_energy(wrapped, None, 583, True, _east_wind)[0]
@@ -56,7 +53,6 @@ def test_wrapped_track_samples_the_same_weather(pacific_routes):
     assert energy_wrapped == pytest.approx(energy_unwrapped, rel=1e-6)
 
 
-@pytest.mark.xfail(strict=True, reason="bug: no longitude wrap in the bearing")
 def test_bearing_across_the_antimeridian_points_east():
     from routetools.cost import segment_bearings_deg
 

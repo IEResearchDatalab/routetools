@@ -12,6 +12,7 @@ from routetools._cost.haversine import (
 )
 from routetools._cost.haversine import (
     haversine_meters_components,
+    unwrap_curve_longitudes,
 )
 from routetools._cost.waves import wave_adjusted_speed
 from routetools.land import Land, move_curve_away_from_land
@@ -41,11 +42,17 @@ def segment_bearings_deg(curve: jnp.ndarray) -> np.ndarray:
     -------
     np.ndarray
         Shape ``(L-1,)`` bearing in degrees on ``[0, 360)``.
+
+    Notes
+    -----
+    Longitude differences are wrapped to ``[-180, 180]`` degrees, so a
+    segment across the antimeridian points the short way round.
     """
     lon = np.asarray(curve[:, 0], dtype=np.float64)
     lat = np.asarray(curve[:, 1], dtype=np.float64)
 
     dlon = np.diff(lon)
+    dlon = dlon - 360.0 * np.round(dlon / 360.0)
     dlat = np.diff(lat)
     lat_mid = np.radians((lat[:-1] + lat[1:]) / 2)
 
@@ -100,6 +107,10 @@ def evaluate_route_energy(
     if n_points < 2:
         raise ValueError(f"curve must have at least 2 points, got {n_points}")
     n_seg = n_points - 1
+
+    # Tracks in [-180, 180] jump at the antimeridian; make them continuous so
+    # that segment midpoints (where the weather is sampled) are right.
+    curve = unwrap_curve_longitudes(curve)
 
     mid_lon = np.asarray((curve[:-1, 0] + curve[1:, 0]) / 2, dtype=np.float64)
     mid_lat = np.asarray((curve[:-1, 1] + curve[1:, 1]) / 2, dtype=np.float64)

@@ -63,6 +63,7 @@ import jax
 import jax.numpy as jnp
 import typer
 
+from routetools._cost.haversine import unwrap_curve_longitudes
 from routetools.cost import cost_function_rise_penalized
 from routetools.fms import optimize_fms
 from routetools.swopp3 import SWOPP3_CASES
@@ -243,9 +244,17 @@ def _read_track_curve(track_path: Path) -> jnp.ndarray:
             if lat_val is not None and lon_val is not None:
                 lats.append(float(lat_val))
                 lons.append(float(lon_val))
-    return jnp.stack(
-        [jnp.asarray(lons, dtype=jnp.float32), jnp.asarray(lats, dtype=jnp.float32)],
-        axis=1,
+    # Other teams write longitudes in [-180, 180]: make the track continuous
+    # across the antimeridian, keeping the first waypoint (the departure port)
+    # where it is, as routetools' own tracks are.
+    return unwrap_curve_longitudes(
+        jnp.stack(
+            [
+                jnp.asarray(lons, dtype=jnp.float32),
+                jnp.asarray(lats, dtype=jnp.float32),
+            ],
+            axis=1,
+        )
     )
 
 

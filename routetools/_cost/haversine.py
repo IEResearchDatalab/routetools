@@ -4,6 +4,7 @@ import math
 from datetime import datetime, timedelta
 
 import jax.numpy as jnp
+import numpy as np
 
 EARTH_RADIUS = 6371000  # in meters, globe mean radius
 NAUTICAL_MILE_METERS = 1852.0
@@ -29,14 +30,51 @@ def haversine_meters_components(
     lat2: jnp.ndarray,
     lon2: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Great-circle distance in meters between two points given in degrees."""
+    """East and north components in meters between two points in degrees.
+
+    The longitude difference is wrapped to ``[-180, 180]`` degrees, so a
+    segment that crosses the antimeridian (for example from 179.5 to -179.5)
+    is measured the short way round.  Differences already in that range are
+    used unchanged, bit for bit.
+    """
     # Convert from degrees to radians
     phi1, phi2 = jnp.radians(lat1), jnp.radians(lat2)
     lambda1, lambda2 = jnp.radians(lon1), jnp.radians(lon2)
+    dlambda = lambda2 - lambda1
+    # Wrap to [-pi, pi]; round() is 0 (and the gradient 1) inside that range
+    dlambda = dlambda - 2.0 * jnp.pi * jnp.round(dlambda / (2.0 * jnp.pi))
     # Compute components in meters
     dy = EARTH_RADIUS * (phi2 - phi1)
-    dx = EARTH_RADIUS * (lambda2 - lambda1) * jnp.cos((phi1 + phi2) / 2)
+    dx = EARTH_RADIUS * dlambda * jnp.cos((phi1 + phi2) / 2)
     return dx, dy
+
+
+def unwrap_curve_longitudes(curve: jnp.ndarray) -> jnp.ndarray:
+    """Return *curve* with longitudes continuous across the antimeridian.
+
+    Tracks written in ``[-180, 180]`` jump by about 360 degrees where they
+    cross the antimeridian.  Each such jump is removed by adding a multiple
+    of 360 degrees to the rest of the track, so the first waypoint keeps its
+    longitude.  A track with no step larger than 180 degrees is returned
+    unchanged, as are tracks with non-finite longitudes.
+
+    Parameters
+    ----------
+    curve : jnp.ndarray
+        Waypoints with shape ``(L, 2)`` in ``(lon, lat)`` degrees.
+
+    Returns
+    -------
+    jnp.ndarray
+        The same waypoints with continuous longitudes.
+    """
+    lon = np.asarray(curve[:, 0])
+    if lon.size < 2 or not np.all(np.isfinite(lon)):
+        return curve
+    unwrapped = np.unwrap(lon, period=360.0)
+    if np.array_equal(unwrapped, lon):
+        return curve
+    return jnp.asarray(curve).at[:, 0].set(unwrapped.astype(lon.dtype))
 
 
 def haversine_distance_from_curve(curve: jnp.ndarray) -> jnp.ndarray:
