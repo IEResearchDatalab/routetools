@@ -38,24 +38,22 @@ def _write_waves(path, mwd_west: float, mwd_east: float) -> None:
     ).to_netcdf(path, engine="scipy")
 
 
-def test_wave_direction_away_from_north_is_interpolated_linearly(tmp_path):
+@pytest.mark.parametrize("order", [1, 3])
+def test_wave_direction_away_from_north_is_interpolated_linearly(tmp_path, order):
     """Control case: 80 and 100 deg average to 90 deg."""
     path = tmp_path / "waves.nc"
     _write_waves(path, 80.0, 100.0)
-    wavefield = load_era5_wavefield(path)
+    wavefield = load_era5_wavefield(path, order=order)
     hs, mwd = wavefield(jnp.array([-29.875]), jnp.array([40.5]), jnp.array([0.5]))
     assert float(hs[0]) == pytest.approx(2.0)
     assert _circular_error_deg(float(mwd[0]), 90.0) < 1.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug: wave direction is interpolated as a scalar across 0/360",
-)
-def test_wave_direction_across_north_is_interpolated_as_an_angle(tmp_path):
+@pytest.mark.parametrize("order", [1, 3])
+def test_wave_direction_across_north_is_interpolated_as_an_angle(tmp_path, order):
     """350 and 10 deg must average to 0 deg, not 180 deg."""
     path = tmp_path / "waves.nc"
     _write_waves(path, 350.0, 10.0)
-    wavefield = load_era5_wavefield(path)
+    wavefield = load_era5_wavefield(path, order=order)
     _, mwd = wavefield(jnp.array([-29.875]), jnp.array([40.5]), jnp.array([0.5]))
     assert _circular_error_deg(float(mwd[0]), 0.0) < 1.0
