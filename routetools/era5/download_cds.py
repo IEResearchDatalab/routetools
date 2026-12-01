@@ -49,10 +49,26 @@ def _normalize_months(months: Sequence[int | str] | None) -> list[str]:
     """Return *months* as zero-padded strings (``1`` and ``"1"`` -> ``"01"``).
 
     ``None`` or an empty list means all twelve months, as before.
+
+    Raises
+    ------
+    TypeError
+        If *months* is a single string or integer rather than a list; a
+        string such as ``"12"`` would otherwise be read as months 1 and 2.
+    ValueError
+        If a month is not between 1 and 12.
     """
+    if isinstance(months, str | int):
+        raise TypeError(f"months must be a list of months, not {months!r}")
     if not months:
         return list(DEFAULT_MONTHS)
-    return [f"{int(m):02d}" for m in months]
+    normalized = []
+    for month in months:
+        number = int(month)
+        if not 1 <= number <= 12:
+            raise ValueError(f"months must be between 1 and 12, not {month!r}")
+        normalized.append(f"{number:02d}")
+    return normalized
 
 
 def _output_filename(
