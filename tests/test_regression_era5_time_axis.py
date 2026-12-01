@@ -192,7 +192,9 @@ def test_gap_names_the_time_axis(tmp_path):
     _write_wind(
         tmp_path / "era5_wind_atlantic_2025_02.nc", _hourly("2025-02-01T00", 48)
     )
-    with pytest.raises(ValueError, match="time axis is not uniform"):
+    with pytest.raises(
+        ValueError, match="time axis is not uniform.*2024-12-31T23:00 is followed"
+    ):
         load_era5_windfield(loadable_era5_paths(base))
 
 
@@ -304,4 +306,58 @@ def test_longitudes_wrapping_the_antimeridian_are_rejected(tmp_path):
         },
     ).to_netcdf(path, engine="scipy")
     with pytest.raises(ValueError, match="longitude axis is not increasing"):
+        load_era5_windfield(path)
+
+
+def test_duplicates_with_another_expver_are_dropped(tmp_path):
+    """Same data, but the CDS ``expver`` differs (ERA5T, then final)."""
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    files = (
+        ("2024", "2024-12-31T00", 24, "0001"),
+        ("2025_01", "2025-01-01T00", 24, "0005"),
+        ("2025_01-02", "2025-01-01T00", 48, "0001"),
+    )
+    for name, start, n, expver in files:
+        path = tmp_path / f"era5_wind_atlantic_{name}.nc"
+        _write_wind(path, _hourly(start, n))
+        with xr.open_dataset(path, engine="scipy") as ds:
+            ds = ds.load().assign_coords(
+                expver=("valid_time", np.full(n, expver, dtype="U4"))
+            )
+        ds.to_netcdf(path, engine="scipy")
+    windfield = load_era5_windfield(loadable_era5_paths(base))
+    t = jnp.array([0.0, 24.0, 36.0, 71.0])
+    u10, _ = windfield(jnp.full(4, -50.0), jnp.full(4, 40.0), t)
+    np.testing.assert_allclose(np.asarray(u10), np.asarray(t), atol=1e-4)
+
+
+def _wind_on_latitudes(path, lats) -> None:
+    times = _hourly("2024-12-31T00", 4)
+    shape = (4, len(lats), 2)
+    xr.Dataset(
+        {
+            "u10": (("valid_time", "latitude", "longitude"), np.zeros(shape)),
+            "v10": (("valid_time", "latitude", "longitude"), np.zeros(shape)),
+        },
+        coords={
+            "valid_time": times.astype("datetime64[ns]"),
+            "latitude": lats,
+            "longitude": LONS,
+        },
+    ).to_netcdf(path, engine="scipy")
+
+
+def test_latitude_off_by_a_fifth_of_a_step_is_rejected(tmp_path):
+    path = tmp_path / "wind.nc"
+    _wind_on_latitudes(path, np.array([40.0, 40.25, 40.5, 40.8, 41.0]))
+    with pytest.raises(ValueError, match="latitude axis is not uniform"):
+        load_era5_windfield(path)
+
+
+def test_latitude_that_drifts_slowly_is_rejected(tmp_path):
+    # Every step is within 1% of the first, but the axis drifts by 0.4 step.
+    steps = 0.25 * (1.0 + 0.01 * np.arange(40) / 40)
+    path = tmp_path / "wind.nc"
+    _wind_on_latitudes(path, 40.0 + np.concatenate([[0.0], np.cumsum(steps)]))
+    with pytest.raises(ValueError, match="latitude axis is not uniform: it drifts"):
         load_era5_windfield(path)

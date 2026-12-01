@@ -234,17 +234,25 @@ def _drop_duplicate_times(
     keep = np.zeros(len(times), dtype=bool)
     keep[first] = True
     kept = ds.isel({time_name: np.flatnonzero(keep)})
-    repeated = ds.isel({time_name: np.flatnonzero(~keep)})
-    originals = kept.sel({time_name: repeated[time_name].values})
+    # Compare the data only: other coordinates, such as the ``expver`` of
+    # CDS files (preliminary ERA5T data later replaced by final data), may
+    # differ between files that hold the same values.
+    repeated = ds.isel({time_name: np.flatnonzero(~keep)}).reset_coords(drop=True)
+    originals = kept.sel({time_name: repeated[time_name].values}).reset_coords(
+        drop=True
+    )
     if not repeated.equals(originals):
         same = (repeated == originals) | (repeated.isnull() & originals.isnull())
         dims = [d for d in repeated.dims if d != time_name]
         differs = ~same.to_array().all(dim=["variable", *dims]).values
         conflicting = np.unique(repeated[time_name].values[differs])
+        if conflicting.size == 0:
+            conflicting = np.unique(repeated[time_name].values)
+        first_time = np.datetime_as_string(conflicting[0], unit="m")
         files = [n for n, t in (sources or []) if np.isin(conflicting[0], t)]
         raise ValueError(
             f"ERA5 files repeat {len(conflicting)} timestamp(s) with different "
-            f"data, first {conflicting[0]} in {files or 'several files'}; "
+            f"data, first {first_time} in {files or 'several files'}; "
             "keep only one file for each period"
         )
     logger.info(
@@ -270,27 +278,47 @@ def _check_uniform_axis(
     """
     if len(values) < 2:
         return
-    where = labels if labels is not None else values
+
+    def at(i: int) -> str:
+        if labels is not None and np.issubdtype(labels.dtype, np.datetime64):
+            return str(np.datetime_as_string(labels[i], unit="m"))
+        value = labels[i] if labels is not None else values[i]
+        return f"{value:g}"
+
+    what = "time" if name == "time" else "place"
     steps = np.diff(values)
     backwards = np.flatnonzero(steps <= 0)
     if backwards.size:
         i = int(backwards[0])
+        hint = {
+            "time": "Check the data files for overlaps.",
+            "longitude": "Check for longitudes that wrap around the antimeridian.",
+        }.get(name, "Check the data files.")
         raise ValueError(
-            f"ERA5 {name} axis is not increasing: {where[i]} is followed by "
-            f"{where[i + 1]}. Check the data files for overlaps, or for "
-            "longitudes that wrap around the antimeridian."
+            f"ERA5 {name} axis is not increasing: {at(i)} is followed by "
+            f"{at(i + 1)}. {hint}"
         )
     step = steps[0]
     offset = np.abs(values - (values[0] + step * np.arange(len(values))))
     bad = np.flatnonzero(offset > 0.05 * step)
     if bad.size:
         i = int(bad[0]) - 1
+        if abs(steps[i] - step) <= 0.05 * step:
+            # Every step is close to the first, but the axis drifts away from
+            # the regular one (for example float32 coordinates finer than
+            # 0.25 degree).
+            raise ValueError(
+                f"ERA5 {name} axis is not uniform: it drifts from the regular "
+                f"axis of its first step ({step:g}{unit}), and {at(i + 1)} lies "
+                f"{offset[i + 1] / step:.2f} step(s) off. The loader maps {name} "
+                f"with that step, so it would return data from the wrong {what}."
+            )
         raise ValueError(
             f"ERA5 {name} axis is not uniform: the first step is {step:g}{unit}, "
-            f"but {where[i]} is followed by {where[i + 1]}, {steps[i]:g}{unit} "
+            f"but {at(i)} is followed by {at(i + 1)}, {steps[i]:g}{unit} "
             f"later. The loader maps {name} with a constant step, so a gap, an "
-            "overlap or a change of step would return data from the wrong "
-            f"{'time' if name == 'time' else 'place'}. Check the data files."
+            f"overlap or a change of step would return data from the wrong "
+            f"{what}. Check the data files."
         )
 
 
