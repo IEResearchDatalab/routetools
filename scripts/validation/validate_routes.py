@@ -64,14 +64,13 @@ def _check_optional_deps() -> None:
         sys.exit(1)
 
 
-def _load_track(path: Path) -> np.ndarray:
-    """Load a track CSV and return an (N, 2) array of (lon, lat).
+def _read_track(path: Path) -> np.ndarray:
+    """Read a track CSV and return an (N, 2) array of (lon, lat) as written.
 
-    Longitudes are made continuous across the antimeridian (a track written
-    in [-180, 180] would otherwise jump by 360 degrees there, and its planar
-    segment would span the globe).  The first waypoint keeps its longitude,
-    so a Pacific track from Tokyo comes out in the unwrapped range the
-    SWOPP3 runner uses (east of 180 near Los Angeles).
+    Raises
+    ------
+    ValueError
+        If a coordinate is missing or not finite.
     """
     lons, lats = [], []
     with open(path, newline="") as f:
@@ -79,10 +78,39 @@ def _load_track(path: Path) -> np.ndarray:
         for row in reader:
             lats.append(float(row["lat_deg"]))
             lons.append(float(row["lon_deg"]))
-    lon = np.asarray(lons, dtype=np.float64)
-    if lon.size > 1 and np.all(np.isfinite(lon)):
-        lon = np.unwrap(lon, period=360.0)
-    return np.column_stack([lon, lats])
+    track = np.column_stack(
+        [np.asarray(lons, dtype=np.float64), np.asarray(lats, dtype=np.float64)]
+    )
+    if not np.all(np.isfinite(track)):
+        row = int(np.flatnonzero(~np.all(np.isfinite(track), axis=1))[0])
+        raise ValueError(f"{path} has a non-finite coordinate in data row {row + 1}")
+    return track
+
+
+def _continuous(track: np.ndarray) -> np.ndarray:
+    """Make a track's longitudes continuous across the antimeridian.
+
+    A track written in [-180, 180] would otherwise jump by 360 degrees
+    there, and its planar segment would span the globe.  If the first
+    waypoint lies outside [-180, 180], the whole track is shifted by a
+    multiple of 360 degrees to bring it inside.  So a Pacific track from
+    Tokyo comes out in the unwrapped range the SWOPP3 runner uses (east of
+    180 near Los Angeles), and every longitude stays within 360 degrees of
+    [-180, 180], which the copies of the land polygons cover.
+    """
+    if len(track) < 2:
+        return track
+    lon = np.unwrap(track[:, 0], period=360.0)
+    if not -180.0 <= lon[0] <= 180.0:
+        lon = lon - 360.0 * np.floor((lon[0] + 180.0) / 360.0)
+    if np.array_equal(lon, track[:, 0]):
+        return track
+    return np.column_stack([lon, track[:, 1]])
+
+
+def _load_track(path: Path) -> np.ndarray:
+    """Load a track CSV as an (N, 2) array of (lon, lat), see `_continuous`."""
+    return _continuous(_read_track(path))
 
 
 # Natural Earth longitudes are in [-180, 180]; copies shifted by -360 and
@@ -112,7 +140,7 @@ def _build_land_geometries(
 
     Raises
     ------
-    SystemExit
+    ValueError
         If the shapefile holds no geometry at all, so that a missing or
         broken land file cannot make every track pass.
     """
@@ -128,6 +156,7 @@ def _build_land_geometries(
     reader = shpreader.Reader(shp_path)
 
     clip = box(*bounds).buffer(1.0) if bounds is not None else None
+    clip_minx, _, clip_maxx, _ = clip.bounds if clip is not None else (0, 0, 0, 0)
     n_read = 0
     geoms = []
     for g in reader.geometries():
@@ -138,7 +167,7 @@ def _build_land_geometries(
         g_minx, _, g_maxx, _ = g.bounds
         for shift in _LONGITUDE_SHIFTS:
             if clip is not None and (
-                g_maxx + shift < clip.bounds[0] or g_minx + shift > clip.bounds[2]
+                g_maxx + shift < clip_minx or g_minx + shift > clip_maxx
             ):
                 continue
             shifted = translate(g, xoff=shift) if shift else g
@@ -148,8 +177,7 @@ def _build_land_geometries(
                 geoms.append(shifted)
 
     if n_read == 0:
-        sys.stderr.write(f"Error: no land polygons could be read from {shp_path}.\n")
-        sys.exit(1)
+        raise ValueError(f"no land polygons could be read from {shp_path}")
     return [unary_union(geoms)] if geoms else []
 
 
@@ -221,9 +249,17 @@ def validate_file(
     land_union,
     density: int = 50,
 ) -> list[dict]:
-    """Validate a single track file. Returns list of violations."""
-    waypoints = _load_track(track_path)
-    return validate_track(waypoints, land_union, density=density)
+    """Validate a single track file. Returns list of violations.
+
+    The segments are checked with continuous longitudes (see
+    `_continuous`); the coordinates reported are those of the file.
+    """
+    track = _read_track(track_path)
+    violations = validate_track(_continuous(track), land_union, density=density)
+    for v in violations:
+        v["from_coord"] = (float(track[v["from_idx"], 0]), v["from_coord"][1])
+        v["to_coord"] = (float(track[v["to_idx"], 0]), v["to_coord"][1])
+    return violations
 
 
 def main() -> None:
@@ -287,7 +323,11 @@ def main() -> None:
     # Compute a bounding box from all track files for efficient clipping
     all_lons, all_lats = [], []
     for tf in track_files:
-        wp = _load_track(tf)
+        try:
+            wp = _load_track(tf)
+        except ValueError as exc:
+            print(f"Error: {exc}.", file=sys.stderr)
+            sys.exit(1)
         all_lons.extend(wp[:, 0].tolist())
         all_lats.extend(wp[:, 1].tolist())
     bounds = (
@@ -298,7 +338,11 @@ def main() -> None:
     )
 
     print(f"Loading Natural Earth land polygons for bbox {bounds} ...")
-    land_geoms = _build_land_geometries(bounds=bounds)
+    try:
+        land_geoms = _build_land_geometries(bounds=bounds)
+    except ValueError as exc:
+        print(f"Error: {exc}.", file=sys.stderr)
+        sys.exit(1)
     if land_geoms:
         land_union = land_geoms[0]
         print("Land polygons loaded.\n")

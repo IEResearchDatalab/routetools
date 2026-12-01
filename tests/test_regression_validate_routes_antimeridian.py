@@ -25,6 +25,8 @@ from shapely.geometry import box
 
 LA_ISLAND = box(-118.6, 33.3, -118.3, 33.6)  # near Los Angeles
 ATLANTIC_ISLAND = box(-30.0, 44.0, -29.0, 46.0)  # far from any Pacific route
+JAPAN_ISLAND = box(139.0, 34.5, 140.0, 35.5)  # near Tokyo
+ISLANDS = (LA_ISLAND, ATLANTIC_ISLAND, JAPAN_ISLAND)
 
 
 def _load_script():
@@ -42,7 +44,7 @@ def _load_script():
 
 @pytest.fixture
 def run(monkeypatch):
-    def _run(track: Path, geometries=(LA_ISLAND, ATLANTIC_ISLAND)) -> int:
+    def _run(track: Path, geometries=ISLANDS) -> int:
         class _FakeReader:
             def __init__(self, *_args, **_kwargs):
                 pass
@@ -117,3 +119,47 @@ def test_atlantic_track_at_sea_passes(tmp_path, run):
 def test_no_polygons_loaded_is_an_error(tmp_path, run):
     track = _track(tmp_path / "atlantic.csv", [(-10.0, 40.0), (-40.0, 40.0)])
     assert run(track, geometries=()) == 1
+
+
+def test_westbound_wrapped_track_across_land_fails(tmp_path, run, capsys):
+    # From Los Angeles westwards, written in [-180, 180]: the track unwraps
+    # below -180 and needs the copy of the land shifted by -360.
+    track = _track(
+        tmp_path / "westbound.csv",
+        [(-121.0, 34.4), (-160.0, 40.0), (170.0, 40.0), (145.0, 35.0), (139.5, 35.0)],
+    )
+    assert run(track) == 1
+    out = capsys.readouterr().out
+    # The segment is reported with the file's longitudes, not the unwrapped.
+    assert "seg   3: ( 145.000,  35.000) → ( 139.500,  35.000)" in out
+
+
+def test_atlantic_track_across_land_fails(tmp_path, run, capsys):
+    track = _track(tmp_path / "atlantic.csv", [(-10.0, 45.0), (-40.0, 45.0)])
+    assert run(track) == 1
+    assert "seg   0: ( -10.000,  45.000) → ( -40.000,  45.000)" in (
+        capsys.readouterr().out
+    )
+
+
+def test_atlantic_track_in_0_360_across_land_fails(tmp_path, run, capsys):
+    track = _track(tmp_path / "atlantic360.csv", [(350.0, 45.0), (320.0, 45.0)])
+    assert run(track) == 1
+    assert "seg   0: ( 350.000,  45.000) → ( 320.000,  45.000)" in (
+        capsys.readouterr().out
+    )
+
+
+def test_non_finite_longitude_is_an_error(tmp_path, run, capsys):
+    track = _track(
+        tmp_path / "nan.csv",
+        [(170.0, 45.0), (float("nan"), 45.0), (-179.5, 45.0), (-170.0, 45.0)],
+    )
+    assert run(track) == 1
+    assert "non-finite coordinate in data row 2" in capsys.readouterr().err
+
+
+def test_track_two_turns_east_is_checked(tmp_path, run):
+    # 601.2 is 241.2 (near Los Angeles) plus a full turn.
+    track = _track(tmp_path / "far_east.csv", [(601.2, 33.45), (601.9, 33.45)])
+    assert run(track) == 1

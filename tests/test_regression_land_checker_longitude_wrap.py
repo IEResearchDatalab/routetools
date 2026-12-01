@@ -59,5 +59,12 @@ def test_wrapped_track_on_land_is_counted(tmp_path, checker):
     assert count_land_violations(_track(tmp_path, LON), checker) == 10
 
 
-def test_unwrapped_track_on_land_is_counted(tmp_path, checker):
-    assert count_land_violations(_track(tmp_path, LON + 360.0), checker) == 10
+@pytest.mark.parametrize("turns", [1, -1, 2, -2])
+def test_unwrapped_track_on_land_is_counted(tmp_path, checker, turns):
+    lon = LON + 360.0 * turns
+    assert count_land_violations(_track(tmp_path, lon), checker) == 10
+
+
+@pytest.mark.parametrize("lon", [LON + 1.0, LON + 361.0, LON - 359.0])
+def test_track_at_sea_is_not_counted(tmp_path, checker, lon):
+    assert count_land_violations(_track(tmp_path, lon), checker) == 0
