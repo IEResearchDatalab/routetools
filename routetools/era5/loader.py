@@ -138,9 +138,18 @@ def _load_datasets(
             ds = datasets[0]
         else:
             time_name = _get_coord_name(datasets[0], ["valid_time", "time"])
-            ds = xr.concat(datasets, dim=time_name)
+            try:
+                # join="exact": files on different latitude/longitude grids
+                # must not be outer-joined, which pads them with NaN.
+                ds = xr.concat(datasets, dim=time_name, join="exact")
+            except ValueError as exc:
+                raise ValueError(
+                    "ERA5 files are not on the same latitude/longitude grid "
+                    f"and cannot be concatenated: {[str(p) for p in paths]}"
+                ) from exc
             # Ensure monotonic time after concatenation
             ds = ds.sortby(time_name)
+            ds = _drop_duplicate_times(ds, time_name)
 
     if temporal_stride > 1:
         time_name = _get_coord_name(ds, ["valid_time", "time"])
@@ -152,6 +161,62 @@ def _load_datasets(
         )
 
     return ds
+
+
+def _drop_duplicate_times(ds: xr.Dataset, time_name: str) -> xr.Dataset:
+    """Drop repeated timestamps whose data match the first occurrence.
+
+    Overlapping files (for example ``*_2025_01.nc`` and ``*_2025_01-02.nc``)
+    repeat timestamps after concatenation.  Repeats that hold the same data
+    are dropped; repeats with different data raise ``ValueError``, since
+    there is no way to tell which file is right.
+    """
+    times = ds[time_name].values
+    _, first = np.unique(times, return_index=True)
+    if len(first) == len(times):
+        return ds
+    keep = np.zeros(len(times), dtype=bool)
+    keep[first] = True
+    kept = ds.isel({time_name: np.flatnonzero(keep)})
+    repeated = ds.isel({time_name: np.flatnonzero(~keep)})
+    originals = kept.sel({time_name: repeated[time_name].values})
+    if not repeated.equals(originals):
+        conflicting = np.unique(repeated[time_name].values)
+        raise ValueError(
+            f"ERA5 files repeat {len(conflicting)} timestamp(s) with different "
+            f"data (first: {conflicting[0]}); remove the overlapping file"
+        )
+    logger.info(
+        "Dropped %d repeated timestamp(s) with identical data", int((~keep).sum())
+    )
+    return kept
+
+
+def _check_uniform_axis(
+    values: np.ndarray, step: float, name: str, labels: np.ndarray | None = None
+) -> None:
+    """Raise ``ValueError`` unless *values* increase by a constant *step*.
+
+    The field closures map a coordinate to a grid index as
+    ``(x - x0) / step``, which is only right on a uniform axis.  A gap, a
+    repeated or unsorted value, or a change of step would silently return
+    data from the wrong place or time.
+    """
+    if len(values) < 2:
+        return
+    steps = np.diff(values)
+    bad = np.flatnonzero(
+        ~np.isclose(steps, step, rtol=0.0, atol=1e-3 * abs(step)) | (steps <= 0)
+    )
+    if bad.size:
+        i = int(bad[0])
+        where = labels if labels is not None else values
+        raise ValueError(
+            f"ERA5 {name} axis is not uniform: the step from {where[i]} to "
+            f"{where[i + 1]} is {steps[i]:g}, but the first step is {step:g} "
+            f"({bad.size} irregular step(s)). Check the data files for gaps, "
+            "overlaps or mixed time steps."
+        )
 
 
 def _get_coord_name(ds: xr.Dataset, candidates: list[str]) -> str:
@@ -239,6 +304,11 @@ def _prepare_grid(
     dt = float(times_hours[1] - times_hours[0]) if len(times_hours) > 1 else 1.0
     dlat = float(lats[1] - lats[0]) if len(lats) > 1 else 1.0
     dlon = float(lons[1] - lons[0]) if len(lons) > 1 else 1.0
+
+    # The closures assume uniform axes (index = (x - x0) / step).
+    _check_uniform_axis(times_hours, dt, "time", labels=times)
+    _check_uniform_axis(lats, dlat, "latitude")
+    _check_uniform_axis(lons, dlon, "longitude")
 
     begin = jnp.array([times_hours[0], lats[0], lons[0]], dtype=jnp.float32)[None, :]
     spacing = jnp.array([dt, dlat, dlon], dtype=jnp.float32)[None, :]

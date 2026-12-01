@@ -60,7 +60,6 @@ def _wind_at(paths, t_hours: float) -> float | None:
     return float(u10[0])
 
 
-@pytest.mark.xfail(strict=True, reason="bug: gaps in the time axis are not detected")
 def test_gap_between_files_is_detected(tmp_path):
     base = tmp_path / "era5_wind_atlantic_2024.nc"
     _write_wind(base, _hourly("2024-12-31T00", 24))
@@ -72,7 +71,6 @@ def test_gap_between_files_is_detected(tmp_path):
     assert got is None or got == pytest.approx(30.0, abs=0.5)
 
 
-@pytest.mark.xfail(strict=True, reason="bug: duplicated timestamps are not detected")
 def test_overlapping_continuation_files_are_detected(tmp_path):
     base = tmp_path / "era5_wind_atlantic_2024.nc"
     _write_wind(base, _hourly("2024-12-31T00", 24))
@@ -86,9 +84,6 @@ def test_overlapping_continuation_files_are_detected(tmp_path):
     assert got is None or got == pytest.approx(36.0, abs=0.5)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug: continuation files on another grid are outer-joined"
-)
 def test_continuation_file_on_another_grid_is_rejected(tmp_path):
     base = tmp_path / "era5_waves_atlantic_2024.nc"
     hs = np.full((24, 2, 2), 3.0, np.float32)
@@ -105,9 +100,6 @@ def test_continuation_file_on_another_grid_is_rejected(tmp_path):
         load_era5_wavefield(loadable_era5_paths(base))
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug: conflicting duplicated timestamps are not detected"
-)
 def test_conflicting_duplicates_are_rejected(tmp_path):
     base = tmp_path / "era5_wind_atlantic_2024.nc"
     _write_wind(base, _hourly("2024-12-31T00", 24))
@@ -123,7 +115,6 @@ def test_conflicting_duplicates_are_rejected(tmp_path):
         load_era5_windfield(loadable_era5_paths(base))
 
 
-@pytest.mark.xfail(strict=True, reason="bug: duplicated timestamps shift the axis")
 def test_identical_duplicates_are_dropped(tmp_path):
     base = tmp_path / "era5_wind_atlantic_2024.nc"
     _write_wind(base, _hourly("2024-12-31T00", 24))
@@ -139,14 +130,9 @@ def test_identical_duplicates_are_dropped(tmp_path):
     np.testing.assert_allclose(np.asarray(u10), np.asarray(t), atol=1e-4)
 
 
-_STRIDE_BUG = pytest.mark.xfail(
-    strict=True, reason="bug: GCS time step restarts every month"
-)
-
-
 @pytest.mark.parametrize(
     "time_step",
-    [1, 3, 6, pytest.param(5, marks=_STRIDE_BUG), pytest.param(7, marks=_STRIDE_BUG)],
+    [1, 3, 5, 6, 7],
 )
 def test_gcs_time_step_is_uniform_across_months(time_step):
     from routetools.era5.download_gcs import _select_corridor
