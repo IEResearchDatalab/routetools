@@ -59,6 +59,5 @@ def test_wrapped_track_on_land_is_counted(tmp_path, checker):
     assert count_land_violations(_track(tmp_path, LON), checker) == 10
 
 
-@pytest.mark.xfail(strict=True, reason="bug: no longitude wrap in the land checker")
 def test_unwrapped_track_on_land_is_counted(tmp_path, checker):
     assert count_land_violations(_track(tmp_path, LON + 360.0), checker) == 10

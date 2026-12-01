@@ -79,7 +79,6 @@ def _track(path: Path, points: list[tuple[float, float]]) -> Path:
     return path
 
 
-@pytest.mark.xfail(strict=True, reason="bug: no polygon east of 180 is ever loaded")
 def test_unwrapped_track_across_land_fails(tmp_path, run):
     track = _track(
         tmp_path / "unwrapped.csv",
@@ -88,7 +87,6 @@ def test_unwrapped_track_across_land_fails(tmp_path, run):
     assert run(track) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="bug: wrapped segment spans the globe")
 def test_wrapped_track_at_sea_passes(tmp_path, run):
     track = _track(
         tmp_path / "wrapped.csv",
@@ -116,7 +114,6 @@ def test_atlantic_track_at_sea_passes(tmp_path, run):
     assert run(track) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="bug: no polygons loaded still exits 0")
 def test_no_polygons_loaded_is_an_error(tmp_path, run):
     track = _track(tmp_path / "atlantic.csv", [(-10.0, 40.0), (-40.0, 40.0)])
     assert run(track, geometries=()) == 1

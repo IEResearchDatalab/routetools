@@ -65,20 +65,39 @@ def _check_optional_deps() -> None:
 
 
 def _load_track(path: Path) -> np.ndarray:
-    """Load a track CSV and return an (N, 2) array of (lon, lat)."""
+    """Load a track CSV and return an (N, 2) array of (lon, lat).
+
+    Longitudes are made continuous across the antimeridian (a track written
+    in [-180, 180] would otherwise jump by 360 degrees there, and its planar
+    segment would span the globe).  The first waypoint keeps its longitude,
+    so a Pacific track from Tokyo comes out in the unwrapped range the
+    SWOPP3 runner uses (east of 180 near Los Angeles).
+    """
     lons, lats = [], []
     with open(path, newline="") as f:
         reader = csv.DictReader(f)
         for row in reader:
             lats.append(float(row["lat_deg"]))
             lons.append(float(row["lon_deg"]))
-    return np.column_stack([lons, lats])
+    lon = np.asarray(lons, dtype=np.float64)
+    if lon.size > 1 and np.all(np.isfinite(lon)):
+        lon = np.unwrap(lon, period=360.0)
+    return np.column_stack([lon, lats])
+
+
+# Natural Earth longitudes are in [-180, 180]; copies shifted by -360 and
+# +360 cover tracks in unwrapped longitudes on either side of it.
+_LONGITUDE_SHIFTS = (-360.0, 0.0, 360.0)
 
 
 def _build_land_geometries(
     bounds: tuple[float, float, float, float] | None = None,
 ) -> list:
     """Load Natural Earth 1:10m land polygons, clipped to bounds.
+
+    The polygons are copied at -360, 0 and +360 degrees of longitude, so
+    that tracks in unwrapped longitudes (beyond +-180) are checked against
+    the land they actually cross.
 
     Parameters
     ----------
@@ -88,8 +107,17 @@ def _build_land_geometries(
     Returns
     -------
     list of shapely geometries
+        One merged geometry, or an empty list when no land lies within
+        *bounds*.
+
+    Raises
+    ------
+    SystemExit
+        If the shapefile holds no geometry at all, so that a missing or
+        broken land file cannot make every track pass.
     """
     import cartopy.io.shapereader as shpreader
+    from shapely.affinity import translate
     from shapely.geometry import box
     from shapely.ops import unary_union
     from shapely.validation import make_valid
@@ -99,25 +127,30 @@ def _build_land_geometries(
     )
     reader = shpreader.Reader(shp_path)
 
-    if bounds is not None:
-        clip = box(*bounds).buffer(1.0)
-        geoms = []
-        for g in reader.geometries():
-            if g is None or g.is_empty:
+    clip = box(*bounds).buffer(1.0) if bounds is not None else None
+    n_read = 0
+    geoms = []
+    for g in reader.geometries():
+        if g is None or g.is_empty:
+            continue
+        n_read += 1
+        g = make_valid(g) if not g.is_valid else g
+        g_minx, _, g_maxx, _ = g.bounds
+        for shift in _LONGITUDE_SHIFTS:
+            if clip is not None and (
+                g_maxx + shift < clip.bounds[0] or g_minx + shift > clip.bounds[2]
+            ):
                 continue
-            g = make_valid(g) if not g.is_valid else g
-            inter = g.intersection(clip)
-            if not inter.is_empty:
-                geoms.append(inter)
-        return [unary_union(geoms)] if geoms else []
-    else:
-        geoms = []
-        for g in reader.geometries():
-            if g is None or g.is_empty:
-                continue
-            g = make_valid(g) if not g.is_valid else g
-            geoms.append(g)
-        return [unary_union(geoms)] if geoms else []
+            shifted = translate(g, xoff=shift) if shift else g
+            if clip is not None:
+                shifted = shifted.intersection(clip)
+            if not shifted.is_empty:
+                geoms.append(shifted)
+
+    if n_read == 0:
+        sys.stderr.write(f"Error: no land polygons could be read from {shp_path}.\n")
+        sys.exit(1)
+    return [unary_union(geoms)] if geoms else []
 
 
 def _interpolate_segment(p1: np.ndarray, p2: np.ndarray, density: int) -> np.ndarray:
@@ -266,11 +299,14 @@ def main() -> None:
 
     print(f"Loading Natural Earth land polygons for bbox {bounds} ...")
     land_geoms = _build_land_geometries(bounds=bounds)
-    if not land_geoms:
-        print("Warning: no land geometries found in bounding box.")
-        sys.exit(0)
-    land_union = land_geoms[0]
-    print("Land polygons loaded.\n")
+    if land_geoms:
+        land_union = land_geoms[0]
+        print("Land polygons loaded.\n")
+    else:
+        from shapely.geometry import GeometryCollection
+
+        land_union = GeometryCollection()
+        print("No land within the tracks' bounding box.\n")
 
     # Validate each file
     total_files = len(track_files)
