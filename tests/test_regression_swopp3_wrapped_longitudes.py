@@ -40,3 +40,25 @@ def test_wrapped_track_has_the_same_calm_water_energy(pacific_routes):
     energy_wrapped = evaluate_energy(wrapped, None, 583, wps=False)[0]
     energy_unwrapped = evaluate_energy(unwrapped, None, 583, wps=False)[0]
     assert energy_wrapped == pytest.approx(energy_unwrapped, rel=1e-3)
+
+
+def _east_wind(lon, lat, t):
+    """A 10 m/s westerly east of 150 E, calm elsewhere (lon in any frame)."""
+    east = jnp.mod(lon, 360.0) > 150.0
+    return jnp.where(east, 10.0, 0.0), jnp.zeros_like(lat)
+
+
+@pytest.mark.xfail(strict=True, reason="bug: weather sampled near lon 0 at the jump")
+def test_wrapped_track_samples_the_same_weather(pacific_routes):
+    unwrapped, wrapped = pacific_routes
+    energy_wrapped = evaluate_energy(wrapped, None, 583, True, _east_wind)[0]
+    energy_unwrapped = evaluate_energy(unwrapped, None, 583, True, _east_wind)[0]
+    assert energy_wrapped == pytest.approx(energy_unwrapped, rel=1e-6)
+
+
+@pytest.mark.xfail(strict=True, reason="bug: no longitude wrap in the bearing")
+def test_bearing_across_the_antimeridian_points_east():
+    from routetools.cost import segment_bearings_deg
+
+    bearing = segment_bearings_deg(jnp.array([[179.5, 30.0], [-179.5, 30.0]]))
+    assert float(bearing[0]) == pytest.approx(90.0, abs=1e-6)
