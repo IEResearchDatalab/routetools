@@ -23,6 +23,9 @@ TIMES = np.datetime64("2024-01-01T00", "h") + np.arange(24 * 60) * np.timedelta6
 LATS = np.array([40.25, 40.0])
 LONS = np.array([0.0, 300.0, 359.75])
 
+# netCDF4 warns about the numpy ABI on first import; the warning is harmless.
+pytestmark = pytest.mark.filterwarnings("ignore:numpy.ndarray size changed")
+
 
 @pytest.fixture
 def flaky_store(monkeypatch):
@@ -73,3 +76,27 @@ def test_retry_after_failure_has_no_missing_data(tmp_path, flaky_store):
     final = _download(tmp_path)
     with xr.open_dataset(final) as ds:
         assert not np.isnan(ds[gcs.WAVE_HS_VAR].values).any()
+
+
+@pytest.mark.xfail(strict=True, reason="bug: a failed single month is kept as final")
+def test_failed_single_month_leaves_no_file(tmp_path, flaky_store):
+    with pytest.raises(ConnectionError):
+        gcs.download_era5_waves_gcs(
+            tmp_path, corridor="atlantic", year="2024", months=[2]
+        )
+    assert list(tmp_path.iterdir()) == []
+    flaky_store["fail"] = False
+    final = gcs.download_era5_waves_gcs(
+        tmp_path, corridor="atlantic", year="2024", months=[2]
+    )
+    with xr.open_dataset(final) as ds:
+        assert ds.sizes["valid_time"] == 29 * 24
+        assert not np.isnan(ds[gcs.WAVE_HS_VAR].values).any()
+
+
+def test_successful_download_leaves_only_the_final_file(tmp_path, flaky_store):
+    flaky_store["fail"] = False
+    final = _download(tmp_path)
+    assert list(tmp_path.iterdir()) == [final]
+    with xr.open_dataset(final) as ds:
+        assert ds.sizes["valid_time"] == 60 * 24
