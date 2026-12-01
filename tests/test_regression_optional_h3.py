@@ -39,9 +39,6 @@ WITHOUT_H3 = textwrap.dedent(
 )
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug: h3 imported at module level, imports fail without it"
-)
 def test_modules_import_without_h3_extra():
     result = subprocess.run(
         [sys.executable, "-c", WITHOUT_H3], capture_output=True, text=True
