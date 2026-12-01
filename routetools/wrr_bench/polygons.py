@@ -2,7 +2,7 @@ from collections.abc import Iterable
 
 from shapely.geometry import MultiPolygon, Polygon
 
-from routetools._optional import import_optional
+from routetools._optional import import_h3, import_optional
 
 
 def invert_polygon(
@@ -119,8 +119,13 @@ def get_h3_cells(polygons: list[dict], res: int = 5) -> set[int]:
     -------
     set[int]
         A set of h3 cells.
+
+    Raises
+    ------
+    ModuleNotFoundError
+        If the optional ``h3`` extra is not installed.
     """
-    h3 = import_optional("h3.api.basic_int", extra="h3")
+    h3 = import_h3()
     h3_polygon = import_optional("h3", extra="h3").Polygon
     cells = set()
 
@@ -157,8 +162,13 @@ def remove_border_cells(cells: set[int], num_cells: int = 1) -> set[int]:
     -------
     set[int]
         A set of h3 cells.
+
+    Raises
+    ------
+    ModuleNotFoundError
+        If the optional ``h3`` extra is not installed.
     """
-    h3 = import_optional("h3.api.basic_int", extra="h3")
+    h3 = import_h3()
     updated_cells = set()
 
     for cell in cells:
@@ -197,6 +207,11 @@ def multipolygon_to_h3_cells(
     -------
     set[int]
         A set of h3 cells.
+
+    Raises
+    ------
+    ModuleNotFoundError
+        If the optional ``h3`` extra is not installed.
     """
     polygons = []
 
