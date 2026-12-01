@@ -1,13 +1,13 @@
 """The ERA5 loader must not assume a uniform, gap-free time axis.
 
 ``_prepare_grid`` maps a query time to ``(t - t0) / dt`` with ``dt`` taken
-from the first two timestamps, and ``_load_datasets`` concatenates the base
-year with any continuation files without checking the result. A gap, a
-duplicated month, or a continuation file on another grid then returns the
+from the first two timestamps. ``_load_datasets`` used to concatenate the
+base year with any continuation files without checking the result, so a gap,
+a duplicated month, or a continuation file on another grid returned the
 weather of a different time or a calm sea, with no error.
 
-Each test accepts either the right value or a ``ValueError`` that names the
-problem: both are acceptable fixes.
+The first tests accept either the right value or a ``ValueError`` that names
+the problem; the later ones pin the check that fires.
 """
 
 import jax.numpy as jnp
@@ -96,7 +96,7 @@ def test_continuation_file_on_another_grid_is_rejected(tmp_path):
         wider,
         {"swh": hs_c, "mwd": hs_c * 90.0},
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="same longitude grid"):
         load_era5_wavefield(loadable_era5_paths(base))
 
 
@@ -111,7 +111,7 @@ def test_conflicting_duplicates_are_rejected(tmp_path):
     times = _hourly("2025-01-01T00", 48)
     u10 = np.full((48, 2, 2), -1.0, np.float32)
     _write(other, times, LONS, {"u10": u10, "v10": np.zeros_like(u10)})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="different data.*2025_01-02.nc"):
         load_era5_windfield(loadable_era5_paths(base))
 
 
@@ -148,3 +148,160 @@ def test_gcs_time_step_is_uniform_across_months(time_step):
     ]
     steps = np.diff(np.concatenate(months)) / np.timedelta64(1, "h")
     assert np.all(steps == time_step)
+
+
+def _gcs_steps(start: str, n_days: int, selections, time_step: int) -> np.ndarray:
+    from routetools.era5.download_gcs import _select_corridor
+
+    times = _hourly(start, 24 * n_days)
+    ds = xr.Dataset(
+        {"u10": (("time", "latitude", "longitude"), np.zeros((len(times), 2, 2)))},
+        coords={"time": times, "latitude": LATS, "longitude": LONS},
+    )
+    parts = [
+        _select_corridor(ds, "atlantic", year, months, time_step)["time"].values
+        for year, months in selections
+    ]
+    return np.diff(np.concatenate(parts)) / np.timedelta64(1, "h")
+
+
+@pytest.mark.parametrize("time_step", [1, 3, 5, 6, 7, 10])
+def test_gcs_time_step_is_uniform_across_years(time_step):
+    steps = _gcs_steps("2024-12-01T00", 62, [("2024", [12]), ("2025", [1])], time_step)
+    assert np.all(steps == time_step)
+
+
+@pytest.mark.parametrize("time_step", [2, 3, 4, 6, 8, 12, 24])
+def test_gcs_time_step_dividing_24_keeps_whole_hours_of_day(time_step):
+    from routetools.era5.download_gcs import _select_corridor
+
+    times = _hourly("2024-03-01T00", 24 * 31)
+    ds = xr.Dataset(
+        {"u10": (("time", "latitude", "longitude"), np.zeros((len(times), 2, 2)))},
+        coords={"time": times, "latitude": LATS, "longitude": LONS},
+    )
+    got = _select_corridor(ds, "atlantic", "2024", [3], time_step)["time"]
+    assert got.values[0] == np.datetime64("2024-03-01T00", "ns")
+    assert np.all(got.dt.hour.values % time_step == 0)
+    assert len(got) == 31 * 24 // time_step
+
+
+def test_gap_names_the_time_axis(tmp_path):
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    _write_wind(base, _hourly("2024-12-31T00", 24))
+    _write_wind(
+        tmp_path / "era5_wind_atlantic_2025_02.nc", _hourly("2025-02-01T00", 48)
+    )
+    with pytest.raises(ValueError, match="time axis is not uniform"):
+        load_era5_windfield(loadable_era5_paths(base))
+
+
+def test_time_window_that_avoids_a_gap_loads(tmp_path):
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    _write_wind(base, _hourly("2024-12-31T00", 24))
+    _write_wind(
+        tmp_path / "era5_wind_atlantic_2025_02.nc", _hourly("2025-02-01T00", 48)
+    )
+    windfield = load_era5_windfield(
+        loadable_era5_paths(base),
+        time_start="2025-02-01T00",
+        time_end="2025-02-02T23",
+    )
+    u10, _ = windfield(jnp.array([-50.0]), jnp.array([40.0]), jnp.array([5.0]))
+    assert float(u10[0]) == pytest.approx(32 * 24 + 5.0, abs=1e-3)
+
+
+def test_identical_duplicates_with_land_nan_are_dropped(tmp_path):
+    base = tmp_path / "era5_waves_atlantic_2024.nc"
+    hs = np.full((24, 2, 2), 3.0, np.float32)
+    hs[:, 0, 0] = np.nan  # a land cell
+    _write(base, _hourly("2024-12-31T00", 24), LONS, {"swh": hs, "mwd": hs * 90.0})
+    for name, n in (("2025_01", 24), ("2025_01-02", 48)):
+        hs_c = np.full((n, 2, 2), 3.0, np.float32)
+        hs_c[:, 0, 0] = np.nan
+        _write(
+            tmp_path / f"era5_waves_atlantic_{name}.nc",
+            _hourly("2025-01-01T00", n),
+            LONS,
+            {"swh": hs_c, "mwd": hs_c * 90.0},
+        )
+    wavefield = load_era5_wavefield(loadable_era5_paths(base))
+    hs_got, _ = wavefield(jnp.array([-49.75]), jnp.array([40.25]), jnp.array([40.0]))
+    assert float(hs_got[0]) == pytest.approx(3.0)
+
+
+def test_files_with_other_variable_names_are_rejected(tmp_path):
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    _write_wind(base, _hourly("2024-12-31T00", 24))
+    u10 = np.ones((24, 2, 2), np.float32)
+    _write(
+        tmp_path / "era5_wind_atlantic_2025_01.nc",
+        _hourly("2025-01-01T00", 24),
+        LONS,
+        {"10m_u_component_of_wind": u10, "10m_v_component_of_wind": u10},
+    )
+    with pytest.raises(ValueError, match="variables"):
+        load_era5_windfield(loadable_era5_paths(base))
+
+
+def test_latitude_in_the_opposite_order_is_aligned(tmp_path):
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    _write_wind(base, _hourly("2024-12-31T00", 24))
+    cont = tmp_path / "era5_wind_atlantic_2025_01.nc"
+    times = _hourly("2025-01-01T00", 24)
+    hours = ((times - EPOCH) / np.timedelta64(1, "h")).astype(np.float32)
+    u10 = np.broadcast_to(hours[:, None, None], (24, 2, 2)).copy()
+    u10[:, 1, :] += 100.0  # the northern row, written first below
+    xr.Dataset(
+        {
+            "u10": (("valid_time", "latitude", "longitude"), u10[:, ::-1, :]),
+            "v10": (("valid_time", "latitude", "longitude"), np.zeros_like(u10)),
+        },
+        coords={
+            "valid_time": times.astype("datetime64[ns]"),
+            "latitude": LATS[::-1],
+            "longitude": LONS,
+        },
+    ).to_netcdf(cont, engine="scipy")
+    windfield = load_era5_windfield(loadable_era5_paths(base))
+    u10_got, _ = windfield(
+        jnp.array([-50.0, -50.0]), jnp.array([40.0, 40.25]), jnp.array([30.0, 30.0])
+    )
+    np.testing.assert_allclose(np.asarray(u10_got), [30.0, 130.0], atol=1e-3)
+
+
+def test_irregular_latitude_axis_is_rejected(tmp_path):
+    path = tmp_path / "wind.nc"
+    times = _hourly("2024-12-31T00", 4)
+    xr.Dataset(
+        {
+            "u10": (("valid_time", "latitude", "longitude"), np.zeros((4, 3, 2))),
+            "v10": (("valid_time", "latitude", "longitude"), np.zeros((4, 3, 2))),
+        },
+        coords={
+            "valid_time": times.astype("datetime64[ns]"),
+            "latitude": np.array([40.0, 40.25, 41.0]),
+            "longitude": LONS,
+        },
+    ).to_netcdf(path, engine="scipy")
+    with pytest.raises(ValueError, match="latitude axis is not uniform"):
+        load_era5_windfield(path)
+
+
+def test_longitudes_wrapping_the_antimeridian_are_rejected(tmp_path):
+    path = tmp_path / "wind.nc"
+    times = _hourly("2024-12-31T00", 4)
+    lons = np.array([179.5, 179.75, -180.0, -179.75])
+    xr.Dataset(
+        {
+            "u10": (("valid_time", "latitude", "longitude"), np.zeros((4, 2, 4))),
+            "v10": (("valid_time", "latitude", "longitude"), np.zeros((4, 2, 4))),
+        },
+        coords={
+            "valid_time": times.astype("datetime64[ns]"),
+            "latitude": LATS,
+            "longitude": lons,
+        },
+    ).to_netcdf(path, engine="scipy")
+    with pytest.raises(ValueError, match="longitude axis is not increasing"):
+        load_era5_windfield(path)
