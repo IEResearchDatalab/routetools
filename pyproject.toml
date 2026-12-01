@@ -44,7 +44,14 @@ cuda = ["jax[cuda12]==0.8.1"]
 h3 = ["h3==4.0.0b2"]
 era5-cds = ["cdsapi>=0.7.0"]
 era5-gcs = ["gcsfs>=2024.1.0", "zarr>=2.17.0"]
-# swopp3 = ["swopp3-performance-model==0.1.0"]
+# Reference SWOPP3 performance model for tests/test_parametric_model.py:
+# RISE-Maritime's public v1.1.0 release, which has wheels for Linux x86_64 and
+# Windows x64 only. On other platforms the extra installs nothing and those
+# tests skip. uv.lock records each wheel's sha256.
+swopp3 = [
+    "swopp3-performance-model @ https://github.com/RISE-Maritime/swopp3-performance-model/releases/download/v1.1.0/swopp3_performance_model-1.1.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl ; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "swopp3-performance-model @ https://github.com/RISE-Maritime/swopp3-performance-model/releases/download/v1.1.0/swopp3_performance_model-1.1.0-cp312-cp312-win_amd64.whl ; sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
 
 [project.urls]
 homepage = "https://github.com/IEResearchDatalab/routetools"

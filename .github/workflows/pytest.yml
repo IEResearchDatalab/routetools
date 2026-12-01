@@ -47,3 +47,17 @@ jobs:
         run: |
           uv sync --dev --frozen
           uv run pytest
+      # The tests that need the optional extras skip without them, so run the
+      # suite again with the extras: the h3 tests and the 717 SWOPP3 reference
+      # tests in tests/test_parametric_model.py.
+      - name: Test with pytest and the optional h3 and swopp3 extras
+        env:
+          # h3 4.0.0b2 has no wheels, so it is built from source, which needs
+          # Python's headers. uv's own Python builds have them; the runner's
+          # system Python, which uv would pick otherwise, may not.
+          UV_PYTHON_PREFERENCE: only-managed
+        run: |
+          uv sync --dev --frozen --extra h3 --extra swopp3
+          # Fail here, instead of skipping the tests, if an extra is missing
+          uv run python -c "import h3, swopp3_performance_model"
+          uv run pytest
