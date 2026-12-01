@@ -9,6 +9,7 @@ data for the route corridors needed by SWOPP3 and store them as NetCDF files.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,25 @@ def _output_filename(
         suffix = m_min if m_min == m_max else f"{m_min}-{m_max}"
         return output_dir / f"era5_{field}_{corridor}_{year}_{suffix}.nc"
     return output_dir / f"era5_{field}_{corridor}_{year}.nc"
+
+
+def _retrieve_atomic(client: Any, request: dict[str, Any], path: Path) -> None:
+    """Retrieve an ERA5 request into *path* only if the transfer completes.
+
+    ``cdsapi`` writes to ``<path>.part``, which is renamed to *path* at the
+    end, so an interrupted or failed transfer never leaves a file under the
+    final name, which later runs would skip as already downloaded.
+    """
+    part = path.with_name(path.name + ".part")
+    with contextlib.suppress(OSError):
+        part.unlink(missing_ok=True)
+    try:
+        client.retrieve("reanalysis-era5-single-levels", request, str(part))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
+        raise
+    part.replace(path)
 
 
 def _ensure_cdsapi() -> Any:
@@ -127,8 +147,8 @@ def download_era5_wind(
         "Downloading ERA5 wind data for %s corridor, year %s ...", corridor, year
     )
 
-    client.retrieve(
-        "reanalysis-era5-single-levels",
+    _retrieve_atomic(
+        client,
         {
             "product_type": "reanalysis",
             "variable": WIND_VARIABLES,
@@ -140,7 +160,7 @@ def download_era5_wind(
             "grid": grid,
             "data_format": "netcdf",
         },
-        str(filename),
+        filename,
     )
 
     logger.info("Downloaded: %s", filename)
@@ -200,8 +220,8 @@ def download_era5_waves(
         "Downloading ERA5 wave data for %s corridor, year %s ...", corridor, year
     )
 
-    client.retrieve(
-        "reanalysis-era5-single-levels",
+    _retrieve_atomic(
+        client,
         {
             "product_type": "reanalysis",
             "variable": WAVE_VARIABLES,
@@ -213,7 +233,7 @@ def download_era5_waves(
             "grid": grid,
             "data_format": "netcdf",
         },
-        str(filename),
+        filename,
     )
 
     logger.info("Downloaded: %s", filename)

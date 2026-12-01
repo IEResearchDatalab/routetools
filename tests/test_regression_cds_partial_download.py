@@ -26,7 +26,6 @@ class _FakeClient:
 
 
 @pytest.mark.parametrize("download", [cds.download_era5_wind, cds.download_era5_waves])
-@pytest.mark.xfail(strict=True, reason="bug: an interrupted CDS file is kept")
 def test_interrupted_download_is_not_reused(tmp_path, monkeypatch, download):
     client = _FakeClient(fail=True)
     monkeypatch.setattr(cds, "_ensure_cdsapi", lambda: client)

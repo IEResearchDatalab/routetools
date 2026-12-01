@@ -12,6 +12,7 @@ References
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -214,6 +215,38 @@ def _save_with_low_memory(ds: xr.Dataset, path: Path) -> None:
         ds.to_netcdf(path)
 
 
+def _part_path(path: Path) -> Path:
+    """Return the temporary name a file is written to before it is complete."""
+    return path.with_name(path.name + ".part")
+
+
+def _remove_quietly(path: Path) -> None:
+    """Delete *path* if it exists, without raising.
+
+    Used on cleanup paths, where an error must never replace the one being
+    handled.
+    """
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _save_atomic(ds: xr.Dataset, path: Path) -> None:
+    """Save *ds* to *path* only if the whole write succeeds.
+
+    The data are written to ``<path>.part`` and renamed to *path* at the
+    end, so a failed or interrupted write never leaves a file under the
+    final name, which later runs would trust as complete.
+    """
+    part = _part_path(path)
+    _remove_quietly(part)
+    try:
+        _save_with_low_memory(ds, part)
+    except BaseException:
+        _remove_quietly(part)
+        raise
+    part.replace(path)
+
+
 def _download_by_month(
     variables: list[str],
     field: str,
@@ -228,12 +261,17 @@ def _download_by_month(
     Opens a fresh Zarr connection per month so the dask graph stays small,
     writes each month to a temporary NetCDF file, then concatenates them
     into the final output.
-    """
-    import dask
-    import xarray as xr
-    from dask.threaded import get as threaded_get
 
-    tmp_dir = output_path.parent / f"_tmp_{output_path.stem}"
+    Every file is written atomically (see :func:`_save_atomic`): a month
+    file exists only once it is complete, and the output only once the
+    merge has succeeded.  If a month fails, the error propagates, the
+    months already finished are kept, and a later call with the same
+    arguments downloads only the missing months.  The temporary files are
+    removed after a successful merge.
+    """
+    import xarray as xr
+
+    tmp_dir = output_path.parent / f"_tmp_{output_path.stem}_{time_step}h"
     tmp_dir.mkdir(exist_ok=True)
     tmp_files: list[Path] = []
 
@@ -241,14 +279,14 @@ def _download_by_month(
         for month in months:
             tmp_path = tmp_dir / f"m{month:02d}.nc"
             if tmp_path.exists():
+                logger.info("  Month %02d/%s already downloaded", month, year)
                 tmp_files.append(tmp_path)
                 continue
             logger.info("  Month %02d/%s ...", month, year)
             ds = _open_era5_zarr(variables)
             ds = _select_corridor(ds, corridor, year, [month], time_step)
             ds = _normalize_time_dim(ds)
-            with dask.config.set(scheduler=threaded_get, num_workers=16):
-                ds.to_netcdf(tmp_path)
+            _save_atomic(ds, tmp_path)
             del ds
             tmp_files.append(tmp_path)
 
@@ -256,15 +294,25 @@ def _download_by_month(
         logger.info("  Merging %d monthly files ...", len(tmp_files))
         ds_merged = xr.open_mfdataset(tmp_files, combine="by_coords")
         try:
-            _save_with_low_memory(ds_merged, output_path)
+            _save_atomic(ds_merged, output_path)
         finally:
             ds_merged.close()
-    finally:
-        # Clean up temporary files
-        for f in tmp_files:
-            f.unlink(missing_ok=True)
-        if tmp_dir.exists():
-            tmp_dir.rmdir()
+    except BaseException:
+        if tmp_files:
+            logger.warning(
+                "Download of %s failed; keeping %d finished month(s) in %s. "
+                "Run it again to download only the missing months.",
+                output_path.name,
+                len(tmp_files),
+                tmp_dir,
+            )
+        raise
+
+    # Success: the temporary files are no longer needed.
+    for f in tmp_files:
+        _remove_quietly(f)
+    with contextlib.suppress(OSError):
+        tmp_dir.rmdir()
 
 
 def _output_filename(
@@ -327,7 +375,7 @@ def download_era5_wind_gcs(
         ds = _select_corridor(ds, corridor, year, dl_months, time_step)
         ds = _normalize_time_dim(ds)
         logger.info("Downloading and saving to %s ...", filename)
-        _save_with_low_memory(ds, filename)
+        _save_atomic(ds, filename)
     else:
         logger.info(
             "Downloading ERA5 wind for %s/%s (%d months) ...",
@@ -394,7 +442,7 @@ def download_era5_waves_gcs(
         ds = _select_corridor(ds, corridor, year, dl_months, time_step)
         ds = _normalize_time_dim(ds)
         logger.info("Downloading and saving to %s ...", filename)
-        _save_with_low_memory(ds, filename)
+        _save_atomic(ds, filename)
     else:
         logger.info(
             "Downloading ERA5 waves for %s/%s (%d months) ...",

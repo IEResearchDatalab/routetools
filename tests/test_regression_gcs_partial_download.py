@@ -62,13 +62,11 @@ def _download(out_dir):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug: cleanup OSError masks the download error")
 def test_download_error_is_not_masked(tmp_path, flaky_store):
     with pytest.raises(ConnectionError):
         _download(tmp_path)
 
 
-@pytest.mark.xfail(strict=True, reason="bug: a half-written month is merged as NaN")
 def test_retry_after_failure_has_no_missing_data(tmp_path, flaky_store):
     with pytest.raises(Exception):  # noqa: B017 - any failure of the first run
         _download(tmp_path)
@@ -78,7 +76,6 @@ def test_retry_after_failure_has_no_missing_data(tmp_path, flaky_store):
         assert not np.isnan(ds[gcs.WAVE_HS_VAR].values).any()
 
 
-@pytest.mark.xfail(strict=True, reason="bug: a failed single month is kept as final")
 def test_failed_single_month_leaves_no_file(tmp_path, flaky_store):
     with pytest.raises(ConnectionError):
         gcs.download_era5_waves_gcs(
