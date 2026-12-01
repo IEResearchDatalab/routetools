@@ -217,6 +217,11 @@ def cost_function(
     """
     Compute the cost of a batch of paths navigating over a vector field.
 
+    With ``spherical_correction=True`` the fields are sampled at the
+    midpoint of the raw longitudes, so the curves must be continuous across
+    the antimeridian (see
+    :func:`routetools._cost.haversine.unwrap_curve_longitudes`).
+
     This function selects the appropriate cost function based on the
     parameters provided. It can handle time-invariant and time-variant vector
     fields, as well as fixed speed through water (STW) or fixed travel time.

@@ -1,9 +1,9 @@
 """Segment distances must wrap the longitude difference at the antimeridian.
 
-``haversine_meters_components`` (used by every cost function) takes the raw
-longitude difference, so a 1-degree segment from 179.5 to -179.5 is measured
-as 359 degrees of longitude. The pipeline avoids it today by unwrapping
-longitudes, but any caller with wrapped longitudes gets a wrong distance.
+``haversine_meters_components`` (used by every cost function) took the raw
+longitude difference, so a 1-degree segment from 179.5 to -179.5 was
+measured as 359 degrees of longitude. The pipeline avoided it by unwrapping
+longitudes, but any caller with wrapped longitudes got a wrong distance.
 """
 
 import jax.numpy as jnp

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta
-from typing import TypeVar
 
 import jax.numpy as jnp
 import numpy as np
@@ -50,10 +49,7 @@ def haversine_meters_components(
     return dx, dy
 
 
-_Curve = TypeVar("_Curve", np.ndarray, jnp.ndarray)
-
-
-def unwrap_curve_longitudes(curve: _Curve) -> _Curve:
+def unwrap_curve_longitudes[C: (np.ndarray, jnp.ndarray)](curve: C) -> C:
     """Return *curve* with longitudes continuous across the antimeridian.
 
     Tracks written in ``[-180, 180]`` jump by about 360 degrees where they
@@ -62,9 +58,10 @@ def unwrap_curve_longitudes(curve: _Curve) -> _Curve:
     longitude.  A track with no step larger than 180 degrees is returned
     unchanged, as are tracks with non-finite longitudes.
 
-    The JAX cost functions (``cost_function_rise`` and the weather
-    penalties) sample the weather at the midpoint of the raw longitudes, so
-    a curve passed to them, or to FMS, must be continuous: unwrap it with
+    Every JAX cost function (``cost_function``, ``cost_function_rise``
+    and the weather penalties) samples the vector, wind or wave field at the
+    midpoint of the raw longitudes, so a curve in longitude and latitude
+    passed to them, or to CMA-ES or FMS, must be continuous: unwrap it with
     this function first.  It runs on the host, so it cannot be called under
     ``jax.jit``.
 

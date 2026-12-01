@@ -1,5 +1,6 @@
 """``unwrap_curve_longitudes`` makes wrapped tracks continuous."""
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -45,7 +46,25 @@ def test_other_shapes_are_rejected(shape):
 
 def test_non_finite_track_is_returned_unchanged():
     curve = jnp.array([[170.0, 40.0], [jnp.nan, 41.0], [-170.0, 42.0]])
-    assert unwrap_curve_longitudes(curve) is curve
+    got = unwrap_curve_longitudes(curve)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(curve))
+
+
+def test_jax_input_gives_jax_output():
+    curve = jnp.array([[179.0, 0.0], [-179.0, 0.0]], jnp.float32)
+    got = unwrap_curve_longitudes(curve)
+    assert isinstance(got, jax.Array)
+    np.testing.assert_array_equal(np.asarray(got[:, 0]), [179.0, 181.0])
+
+
+def test_jax_float64_is_kept():
+    with jax.enable_x64(True):
+        curve = jnp.array([[179.98765432, 0.0], [-179.98765432, 0.0]])
+        assert curve.dtype == jnp.float64
+        got = unwrap_curve_longitudes(curve)
+        assert isinstance(got, jax.Array)
+        assert got.dtype == jnp.float64
+        assert float(got[1, 0]) == float(curve[1, 0]) + 360.0
 
 
 def test_dtype_is_kept():

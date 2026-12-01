@@ -1,12 +1,12 @@
 """SWOPP3 distance and energy must not depend on how longitudes are written.
 
-``sailed_distance_nm`` and ``evaluate_energy`` take raw longitude
+``sailed_distance_nm`` and ``evaluate_energy`` took raw longitude
 differences. A Pacific track written in [-180, 180] (as other teams' tracks
 and the starting kit write them) jumps from about +180 to about -180, and
-that segment counts as 359 degrees of longitude: the distance is about four
-times too long, the implied speed and the energy explode, and the weather of
-that segment is sampled near longitude 0. The same route in unwrapped
-longitudes (as the runner writes it) gives the right numbers.
+that segment counted as 359 degrees of longitude: the distance was about
+four times too long, the implied speed and the energy exploded, and the
+weather of that segment was sampled near longitude 0. The same route in
+unwrapped longitudes (as the runner writes it) gives the right numbers.
 """
 
 import jax.numpy as jnp
