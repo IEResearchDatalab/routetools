@@ -10,6 +10,7 @@ data for the route corridors needed by SWOPP3 and store them as NetCDF files.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -44,19 +45,33 @@ DEFAULT_DAYS = [f"{d:02d}" for d in range(1, 32)]
 DEFAULT_TIMES = [f"{h:02d}:00" for h in range(0, 24)]  # hourly
 
 
+def _normalize_months(months: Sequence[int | str] | None) -> list[str]:
+    """Return *months* as zero-padded strings (``1`` and ``"1"`` -> ``"01"``).
+
+    ``None`` or an empty list means all twelve months, as before.
+    """
+    if not months:
+        return list(DEFAULT_MONTHS)
+    return [f"{int(m):02d}" for m in months]
+
+
 def _output_filename(
     output_dir: Path,
     field: str,
     corridor: str,
     year: str,
-    months: list[str],
+    months: Sequence[int | str],
 ) -> Path:
-    """Build the output filename, including month range for partial years."""
-    all_months = [f"{m:02d}" for m in range(1, 13)]
-    sorted_months = sorted(months)
-    if sorted_months != all_months:
+    """Build the output filename, including month range for partial years.
+
+    Months may be integers or strings; the name matches the GCS backend's
+    (``..._2025_01.nc``, ``..._2025_01-02.nc``, or ``..._2025.nc`` for all
+    twelve months).
+    """
+    sorted_months = sorted(int(m) for m in months)
+    if sorted_months != list(range(1, 13)):
         m_min, m_max = sorted_months[0], sorted_months[-1]
-        suffix = m_min if m_min == m_max else f"{m_min}-{m_max}"
+        suffix = f"{m_min:02d}" if m_min == m_max else f"{m_min:02d}-{m_max:02d}"
         return output_dir / f"era5_{field}_{corridor}_{year}_{suffix}.nc"
     return output_dir / f"era5_{field}_{corridor}_{year}.nc"
 
@@ -78,7 +93,7 @@ def download_era5_wind(
     output_dir: str | Path = "data/era5",
     corridor: str = "atlantic",
     year: str = DEFAULT_YEAR,
-    months: list[str] | None = None,
+    months: Sequence[int | str] | None = None,
     days: list[str] | None = None,
     times: list[str] | None = None,
     grid: list[float] | None = None,
@@ -93,8 +108,8 @@ def download_era5_wind(
         One of ``"atlantic"`` or ``"pacific"``.
     year : str
         Year to download (default ``"2024"``).
-    months : list[str], optional
-        Months (default: all 12).
+    months : list[int] or list[str], optional
+        Months, as integers or strings (default: all 12).
     days : list[str], optional
         Days (default: all 31).
     times : list[str], optional
@@ -111,7 +126,7 @@ def download_era5_wind(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    months = months or DEFAULT_MONTHS
+    months = _normalize_months(months)
     days = days or DEFAULT_DAYS
     times = times or DEFAULT_TIMES
     grid = grid or [0.25, 0.25]
@@ -151,7 +166,7 @@ def download_era5_waves(
     output_dir: str | Path = "data/era5",
     corridor: str = "atlantic",
     year: str = DEFAULT_YEAR,
-    months: list[str] | None = None,
+    months: Sequence[int | str] | None = None,
     days: list[str] | None = None,
     times: list[str] | None = None,
     grid: list[float] | None = None,
@@ -166,8 +181,8 @@ def download_era5_waves(
         One of ``"atlantic"`` or ``"pacific"``.
     year : str
         Year to download (default ``"2024"``).
-    months : list[str], optional
-        Months (default: all 12).
+    months : list[int] or list[str], optional
+        Months, as integers or strings (default: all 12).
     days : list[str], optional
         Days (default: all 31).
     times : list[str], optional
@@ -184,7 +199,7 @@ def download_era5_waves(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    months = months or DEFAULT_MONTHS
+    months = _normalize_months(months)
     days = days or DEFAULT_DAYS
     times = times or DEFAULT_TIMES
     grid = grid or [0.25, 0.25]

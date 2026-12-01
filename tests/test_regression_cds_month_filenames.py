@@ -12,7 +12,6 @@ import pytest
 from routetools.era5 import download_cds, download_gcs
 
 
-@pytest.mark.xfail(strict=True, reason="bug: integer months break CDS file names")
 def test_twelve_integer_months_give_the_canonical_name(tmp_path):
     path = download_cds._output_filename(
         tmp_path, "wind", "atlantic", "2024", list(range(1, 13))
@@ -20,7 +19,6 @@ def test_twelve_integer_months_give_the_canonical_name(tmp_path):
     assert path.name == "era5_wind_atlantic_2024.nc"
 
 
-@pytest.mark.xfail(strict=True, reason="bug: CDS and GCS name one month differently")
 def test_cds_and_gcs_agree_on_a_single_month(tmp_path):
     cds = download_cds._output_filename(tmp_path, "wind", "atlantic", "2025", [1])
     gcs = download_gcs._output_filename(tmp_path, "wind", "atlantic", "2025", [1])
@@ -40,7 +38,6 @@ def test_zero_padded_months_keep_their_names(tmp_path, months, name):
     assert path.name == name
 
 
-@pytest.mark.xfail(strict=True, reason="bug: integer months break CDS file names")
 def test_cds_request_and_name_for_integer_months(tmp_path, monkeypatch):
     requests = []
 
