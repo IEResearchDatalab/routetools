@@ -75,9 +75,16 @@ def _read_track(path: Path) -> np.ndarray:
     lons, lats = [], []
     with open(path, newline="") as f:
         reader = csv.DictReader(f)
-        for row in reader:
-            lats.append(float(row["lat_deg"]))
-            lons.append(float(row["lon_deg"]))
+        for number, row in enumerate(reader, start=1):
+            try:
+                lat, lon = float(row["lat_deg"]), float(row["lon_deg"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{path} has a missing or unreadable coordinate in data "
+                    f"row {number}"
+                ) from exc
+            lats.append(lat)
+            lons.append(lon)
     track = np.column_stack(
         [np.asarray(lons, dtype=np.float64), np.asarray(lats, dtype=np.float64)]
     )
