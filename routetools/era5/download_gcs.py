@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import xarray as xr
 
 logger = logging.getLogger(__name__)
@@ -215,6 +217,21 @@ def _save_with_low_memory(ds: xr.Dataset, path: Path) -> None:
         ds.to_netcdf(path)
 
 
+def _save_synchronously(ds: xr.Dataset, path: Path) -> None:
+    """Save a dataset to NetCDF in the calling thread.
+
+    Used to merge the month files.  Reading NetCDF and writing NetCDF in one
+    threaded dask graph can deadlock: xarray takes the HDF5 and netCDF-C
+    locks in an order that differs between the reader and the writer in
+    some processes.  The month files are on local disk, so threads would
+    not make the merge faster.
+    """
+    import dask
+
+    with dask.config.set(scheduler="synchronous"):
+        ds.to_netcdf(path)
+
+
 def _part_path(path: Path) -> Path:
     """Return the temporary name a file is written to before it is complete."""
     return path.with_name(path.name + ".part")
@@ -230,17 +247,24 @@ def _remove_quietly(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def _save_atomic(ds: xr.Dataset, path: Path) -> None:
+def _save_atomic(
+    ds: xr.Dataset,
+    path: Path,
+    save: Callable[[xr.Dataset, Path], None] | None = None,
+) -> None:
     """Save *ds* to *path* only if the whole write succeeds.
 
-    The data are written to ``<path>.part`` and renamed to *path* at the
-    end, so a failed or interrupted write never leaves a file under the
-    final name, which later runs would trust as complete.
+    The data are written to ``<path>.part`` with *save* (by default
+    :func:`_save_with_low_memory`) and renamed to *path* at the end, so a
+    failed or interrupted write never leaves a file under the final name,
+    which later runs would trust as complete.
     """
+    if save is None:
+        save = _save_with_low_memory
     part = _part_path(path)
     _remove_quietly(part)
     try:
-        _save_with_low_memory(ds, part)
+        save(ds, part)
     except BaseException:
         _remove_quietly(part)
         raise
@@ -294,18 +318,22 @@ def _download_by_month(
         logger.info("  Merging %d monthly files ...", len(tmp_files))
         ds_merged = xr.open_mfdataset(tmp_files, combine="by_coords")
         try:
-            _save_atomic(ds_merged, output_path)
+            _save_atomic(ds_merged, output_path, save=_save_synchronously)
         finally:
             ds_merged.close()
     except BaseException:
         if tmp_files:
             logger.warning(
-                "Download of %s failed; keeping %d finished month(s) in %s. "
-                "Run it again to download only the missing months.",
+                "Could not finish %s; keeping %d finished month(s) in %s. "
+                "A new run with the same arguments reuses them and downloads "
+                "only the months that are missing.",
                 output_path.name,
                 len(tmp_files),
                 tmp_dir,
             )
+        else:
+            with contextlib.suppress(OSError):
+                tmp_dir.rmdir()
         raise
 
     # Success: the temporary files are no longer needed.

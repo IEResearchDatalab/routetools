@@ -1,9 +1,10 @@
 """A failed CDS download must not leave a partial file that later runs trust.
 
-``download_era5_wind`` and ``download_era5_waves`` ask ``cdsapi`` to write
-straight to the final file name and skip the download when that file exists.
-An interrupted transfer therefore leaves a truncated file that every later
-run reuses. The CDS client is replaced by a fake; nothing is downloaded.
+``download_era5_wind`` and ``download_era5_waves`` asked ``cdsapi`` to write
+straight to the final file name and skipped the download when that file
+existed. An interrupted transfer therefore left a truncated file that every
+later run reused. The CDS client is replaced by a fake; nothing is
+downloaded.
 """
 
 import pytest
