@@ -217,18 +217,21 @@ def _save_with_low_memory(ds: xr.Dataset, path: Path) -> None:
         ds.to_netcdf(path)
 
 
-def _save_synchronously(ds: xr.Dataset, path: Path) -> None:
-    """Save a dataset to NetCDF in the calling thread.
+def _save_in_one_worker(ds: xr.Dataset, path: Path) -> None:
+    """Save a dataset to NetCDF with a single dask worker thread.
 
     Used to merge the month files.  Reading NetCDF and writing NetCDF in one
-    threaded dask graph can deadlock: xarray takes the HDF5 and netCDF-C
-    locks in an order that differs between the reader and the writer in
-    some processes.  The month files are on local disk, so threads would
-    not make the merge faster.
+    threaded dask graph with several workers can deadlock: xarray takes the
+    HDF5 and netCDF-C locks in an order that differs between the reader and
+    the writer in some processes.  One worker runs the tasks one after the
+    other.  It is not the calling thread, so a Ctrl-C cannot interrupt the
+    worker inside xarray's locks and leave them held for the rest of an
+    interactive session.  The month files are on local disk, so more
+    threads would not make the merge faster.
     """
     import dask
 
-    with dask.config.set(scheduler="synchronous"):
+    with dask.config.set(scheduler="threads", num_workers=1):
         ds.to_netcdf(path)
 
 
@@ -318,7 +321,7 @@ def _download_by_month(
         logger.info("  Merging %d monthly files ...", len(tmp_files))
         ds_merged = xr.open_mfdataset(tmp_files, combine="by_coords")
         try:
-            _save_atomic(ds_merged, output_path, save=_save_synchronously)
+            _save_atomic(ds_merged, output_path, save=_save_in_one_worker)
         finally:
             ds_merged.close()
     except BaseException:

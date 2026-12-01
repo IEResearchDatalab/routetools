@@ -10,6 +10,9 @@ The ARCO-ERA5 store is replaced by a synthetic dask-backed dataset whose
 February chunks fail on the first attempt; nothing is downloaded.
 """
 
+from pathlib import Path
+
+import dask
 import dask.array as da
 import numpy as np
 import pytest
@@ -94,7 +97,7 @@ def test_failed_merge_keeps_the_months(tmp_path, flaky_store, monkeypatch):
         path.write_bytes(b"half a file")
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(gcs, "_save_synchronously", disk_full)
+    monkeypatch.setattr(gcs, "_save_in_one_worker", disk_full)
     with pytest.raises(OSError, match="No space left"):
         _download(tmp_path)
     assert [p.name for p in tmp_path.iterdir()] == [_tmp_dir(tmp_path).name]
@@ -105,12 +108,10 @@ def test_failed_merge_keeps_the_months(tmp_path, flaky_store, monkeypatch):
 
     monkeypatch.undo()
     monkeypatch.setattr(gcs, "_ensure_deps", lambda: None)
-    opens = flaky_store["opens"]
     monkeypatch.setattr(
         gcs, "_open_era5_zarr", lambda variables: pytest.fail("store reopened")
     )
     final = _download(tmp_path)
-    assert flaky_store["opens"] == opens
     with xr.open_dataset(final) as ds:
         assert ds.sizes["valid_time"] == 60 * 24
         assert not np.isnan(ds[gcs.WAVE_HS_VAR].values).any()
@@ -174,3 +175,47 @@ def test_successful_download_leaves_only_the_final_file(tmp_path, flaky_store):
     assert list(tmp_path.iterdir()) == [final]
     with xr.open_dataset(final) as ds:
         assert ds.sizes["valid_time"] == 60 * 24
+
+
+def test_merge_runs_in_one_worker(tmp_path, flaky_store, monkeypatch):
+    """Several workers reading and writing NetCDF at once can deadlock."""
+    flaky_store["fail"] = False
+    workers = {}
+    to_netcdf = xr.Dataset.to_netcdf
+
+    def recording_to_netcdf(self, path=None, *args, **kwargs):
+        workers[Path(path).name] = (
+            dask.config.get("scheduler", None),
+            dask.config.get("num_workers", None),
+        )
+        return to_netcdf(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(xr.Dataset, "to_netcdf", recording_to_netcdf)
+    final = _download(tmp_path)
+    assert workers[final.name + ".part"] == ("threads", 1)
+
+
+def test_interrupted_download_keeps_the_finished_months(
+    tmp_path, flaky_store, monkeypatch, caplog
+):
+    flaky_store["fail"] = False
+    select = gcs._select_corridor
+
+    def interrupt_in_february(ds, corridor, year, months, time_step):
+        if months == [2]:
+            raise KeyboardInterrupt
+        return select(ds, corridor, year, months, time_step)
+
+    monkeypatch.setattr(gcs, "_select_corridor", interrupt_in_february)
+    with (
+        caplog.at_level("WARNING", logger=gcs.__name__),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        _download(tmp_path)
+    assert "keeping 1 finished month(s)" in caplog.text
+    assert sorted(p.name for p in _tmp_dir(tmp_path).iterdir()) == ["m01.nc"]
+    monkeypatch.setattr(gcs, "_select_corridor", select)
+    flaky_store["opens"] = 0
+    final = _download(tmp_path)
+    assert flaky_store["opens"] == 1
+    assert list(tmp_path.iterdir()) == [final]
