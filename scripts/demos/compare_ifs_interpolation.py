@@ -122,9 +122,9 @@ def _plot_error_distributions(
 ) -> None:
     """Plot stacked signed errors over all valid forecast times and grid cells."""
     fig, axes = plt.subplots(
-        1,
+        len(methods),
         len(component_names),
-        figsize=(8 * len(component_names), 6),
+        figsize=(8 * len(component_names), 6 * len(methods)),
         squeeze=False,
         constrained_layout=True,
     )
@@ -135,7 +135,7 @@ def _plot_error_distributions(
     }
     styles = {"linear": "--", "cubic": "-"}
 
-    for ax, component_name in zip(axes[0], component_names, strict=True):
+    for axx, component_name in zip(axes.T, component_names, strict=True):
         error_samples: dict[tuple[str, float], np.ndarray] = {}
         for method in methods:
             reference = components_by_method[method][component_name][3.0]
@@ -159,7 +159,7 @@ def _plot_error_distributions(
             error_max += padding
         bins = np.linspace(error_min, error_max, 121)
 
-        for method in methods:
+        for method , ax in zip(methods, axx, strict=True):
             for resolution_h in resolutions_h:
                 errors = error_samples[(method, resolution_h)]
                 bias = float(np.mean(errors))
@@ -172,24 +172,27 @@ def _plot_error_distributions(
                     histtype="step",
                     linewidth=1.5,
                     color=colors[resolution_h],
-                    linestyle=styles[method],
                     label=(
-                        f"{resolution_h:g} h {method}: bias={bias:.3g}, "
-                        f"median |e|={median_absolute_error:.3g}, "
+                        f"{resolution_h:g} h: bias={bias:.3g},\n"
+                        f"median |e|={median_absolute_error:.3g},\n"
                         f"P95 |e|={p95_absolute_error:.3g}"
                     ),
                 )
 
-        ax.axvline(0.0, color="black", linewidth=1, alpha=0.7)
-        ax.set_xlabel(f"Interpolation error ({unit}; estimate - 3-hour reference)")
-        ax.set_ylabel("Probability density")
-        ax.set_title(f"{component_name} error distribution")
-        ax.grid(alpha=0.25)
-        ax.legend(fontsize="small")
+            ax.axvline(0.0, color="black", linewidth=1, alpha=0.7)
+            ax.set_xlabel(f"Interpolation error ({unit}; estimate - 3-hour reference)")
+            ax.set_ylabel("Probability density")
+            heading = f"{component_name} error distribution\n"
+            method_label = f"{method} interpolation"
+            title = heading + method_label if method == methods[0] else method_label
+            ax.set_title(title)
+            ax.grid(alpha=0.25)
+            ax.legend(fontsize="small")
+            ax.set_yscale("log")
 
     total_samples = int(sum(samples.size for samples in error_samples.values()))
     fig.suptitle(
-        f"IFS {variable_label}: errors stacked over all lead times and valid "
+        f"IFS {variable_label}\n"
         f"water-grid points (N={total_samples:,} per component)"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
