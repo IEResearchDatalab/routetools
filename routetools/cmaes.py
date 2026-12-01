@@ -106,7 +106,10 @@ def _apply_route_penalties(
             curve_check = curve
         land_count = land.penalization(curve_check, penalty=1)
         has_land = land_count > 0
-        cost = jnp.where(has_land, penalty + land_count, cost)
+        # float(): an integer penalty (TOML ``10000000000``) would otherwise
+        # be added to the int32 count and overflow; a float penalty is
+        # unchanged.
+        cost = jnp.where(has_land, float(penalty) + land_count, cost)
 
     # Smooth distance-to-land penalty via EDT
     if land is not None and land_distance_weight > 0:
