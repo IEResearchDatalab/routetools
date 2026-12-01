@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from numbers import Integral
 from pathlib import Path
 from typing import Any
 
@@ -53,17 +54,20 @@ def _normalize_months(months: Sequence[int | str] | None) -> list[str]:
     Raises
     ------
     TypeError
-        If *months* is a single string or integer rather than a list; a
-        string such as ``"12"`` would otherwise be read as months 1 and 2.
+        If *months* is a single string or integer rather than a list (a
+        string such as ``"12"`` would otherwise be read as months 1 and 2),
+        or if a month is neither an integer nor a string.
     ValueError
         If a month is not between 1 and 12.
     """
     if isinstance(months, str | int):
         raise TypeError(f"months must be a list of months, not {months!r}")
-    if not months:
+    if months is None or len(months) == 0:
         return list(DEFAULT_MONTHS)
     normalized = []
     for month in months:
+        if isinstance(month, bool) or not isinstance(month, str | Integral):
+            raise TypeError(f"months must be integers or strings, not {month!r}")
         number = int(month)
         if not 1 <= number <= 12:
             raise ValueError(f"months must be between 1 and 12, not {month!r}")
@@ -138,11 +142,11 @@ def download_era5_wind(
     Path
         Path to the downloaded NetCDF file.
     """
+    months = _normalize_months(months)  # before anything is created
     client = _ensure_cdsapi()
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    months = _normalize_months(months)
     days = days or DEFAULT_DAYS
     times = times or DEFAULT_TIMES
     grid = grid or [0.25, 0.25]
@@ -211,11 +215,11 @@ def download_era5_waves(
     Path
         Path to the downloaded NetCDF file.
     """
+    months = _normalize_months(months)  # before anything is created
     client = _ensure_cdsapi()
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    months = _normalize_months(months)
     days = days or DEFAULT_DAYS
     times = times or DEFAULT_TIMES
     grid = grid or [0.25, 0.25]
