@@ -103,3 +103,62 @@ def test_continuation_file_on_another_grid_is_rejected(tmp_path):
     )
     with pytest.raises(ValueError):
         load_era5_wavefield(loadable_era5_paths(base))
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug: conflicting duplicated timestamps are not detected"
+)
+def test_conflicting_duplicates_are_rejected(tmp_path):
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    _write_wind(base, _hourly("2024-12-31T00", 24))
+    _write_wind(
+        tmp_path / "era5_wind_atlantic_2025_01.nc", _hourly("2025-01-01T00", 24)
+    )
+    # Same timestamps, different data: no way to tell which file is right.
+    other = tmp_path / "era5_wind_atlantic_2025_01-02.nc"
+    times = _hourly("2025-01-01T00", 48)
+    u10 = np.full((48, 2, 2), -1.0, np.float32)
+    _write(other, times, LONS, {"u10": u10, "v10": np.zeros_like(u10)})
+    with pytest.raises(ValueError):
+        load_era5_windfield(loadable_era5_paths(base))
+
+
+@pytest.mark.xfail(strict=True, reason="bug: duplicated timestamps shift the axis")
+def test_identical_duplicates_are_dropped(tmp_path):
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    _write_wind(base, _hourly("2024-12-31T00", 24))
+    _write_wind(
+        tmp_path / "era5_wind_atlantic_2025_01.nc", _hourly("2025-01-01T00", 24)
+    )
+    _write_wind(
+        tmp_path / "era5_wind_atlantic_2025_01-02.nc", _hourly("2025-01-01T00", 48)
+    )
+    windfield = load_era5_windfield(loadable_era5_paths(base))
+    t = jnp.array([0.0, 24.0, 36.0, 71.0])
+    u10, _ = windfield(jnp.full(4, -50.0), jnp.full(4, 40.0), t)
+    np.testing.assert_allclose(np.asarray(u10), np.asarray(t), atol=1e-4)
+
+
+_STRIDE_BUG = pytest.mark.xfail(
+    strict=True, reason="bug: GCS time step restarts every month"
+)
+
+
+@pytest.mark.parametrize(
+    "time_step",
+    [1, 3, 6, pytest.param(5, marks=_STRIDE_BUG), pytest.param(7, marks=_STRIDE_BUG)],
+)
+def test_gcs_time_step_is_uniform_across_months(time_step):
+    from routetools.era5.download_gcs import _select_corridor
+
+    times = _hourly("2024-01-01T00", 24 * 60)
+    ds = xr.Dataset(
+        {"u10": (("time", "latitude", "longitude"), np.zeros((len(times), 2, 2)))},
+        coords={"time": times, "latitude": LATS, "longitude": LONS},
+    )
+    months = [
+        _select_corridor(ds, "atlantic", "2024", [m], time_step)["time"].values
+        for m in (1, 2)
+    ]
+    steps = np.diff(np.concatenate(months)) / np.timedelta64(1, "h")
+    assert np.all(steps == time_step)
