@@ -148,16 +148,16 @@ def _plot_error_distributions(
                         f"No valid error samples for {component_name}, "
                         f"{resolution_h:g} h, {method}"
                     )
-                error_samples[(method, resolution_h)] = errors
+                error_samples[(method, resolution_h)] = np.abs(errors)
 
         all_errors = np.concatenate(list(error_samples.values()))
-        error_min = float(np.min(all_errors))
+        error_min = max(1e-6, float(np.min(all_errors)))
         error_max = float(np.max(all_errors))
         if error_min == error_max:
             padding = max(abs(error_min) * 0.05, 1e-6)
             error_min -= padding
             error_max += padding
-        bins = np.linspace(error_min, error_max, 121)
+        bins = np.logspace(np.log10(error_min), np.log10(error_max), 121)
 
         for method , ax in zip(methods, axx, strict=True):
             for resolution_h in resolutions_h:
@@ -188,7 +188,8 @@ def _plot_error_distributions(
             ax.set_title(title)
             ax.grid(alpha=0.25)
             ax.legend(fontsize="small")
-            ax.set_yscale("log")
+            ax.plot(bins, bins**(-2), color = "red")
+            ax.loglog()
 
     total_samples = int(sum(samples.size for samples in error_samples.values()))
     fig.suptitle(
