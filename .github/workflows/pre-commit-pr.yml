@@ -1,7 +1,13 @@
-name: post-commit-push
+name: pre-commit-pr
 
+# Lint the files a pull request changes, or every file if it changes the lint
+# configuration. pre-commit-main.yml lints every file after a merge to main.
 on:
-  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -10,7 +16,8 @@ concurrency:
 # The organization only allows actions owned by IEResearchDatalab, so every
 # step below is a plain shell command instead of a third-party `uses:` action.
 jobs:
-  post-commit:
+  pre-commit:
+    name: pre-commit on the pull request
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -20,8 +27,8 @@ jobs:
           git init -q .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          # Full history of the pushed commit, as with checkout's fetch-depth: 0
-          git -c http.extraheader="$auth" fetch --no-tags origin "$GITHUB_SHA"
+          # The merge commit and its two parents: main and the pull request
+          git -c http.extraheader="$auth" fetch --no-tags --depth=2 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
       - name: Set up uv
         run: |
@@ -30,6 +37,16 @@ jobs:
       # pre-commit is a dev dependency, so it runs from the project venv
       - name: Install dependencies
         run: uv sync --dev --frozen
-      # Run hooks after commits are pushed
-      - name: Run pre-commit
-        run: uv run pre-commit run --show-diff-on-failure --color=always --all-files --hook-stage post-commit
+      # HEAD is GitHub's merge of the pull request into main, and its first
+      # parent, HEAD^1, is main. pre-commit checks the files changed between
+      # the two, at its default stage. If the pull request changes the lint
+      # configuration, the new rules apply to every file, so it checks them all.
+      - name: Run pre-commit on the files the pull request changes
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- .pre-commit-config.yaml pyproject.toml; then
+            files=(--from-ref HEAD^1 --to-ref HEAD)
+          else
+            echo "The lint configuration changed: checking every file."
+            files=(--all-files)
+          fi
+          uv run pre-commit run --show-diff-on-failure --color=always "${files[@]}"
