@@ -48,10 +48,29 @@ ifs = [
     "cfgrib>=0.9.14",
     "eccodeslib>=2.42",
 ]
-# swopp3 = ["swopp3-performance-model==0.1.0"]
+# Reference SWOPP3 performance model for tests/test_parametric_model.py:
+# RISE-Maritime's public v1.1.0 release, which has wheels for Linux x86_64
+# (glibc) and Windows x64 only. On macOS and on ARM machines the extra installs
+# nothing and those tests skip; on musl Linux (e.g. Alpine) it cannot install.
+# The #sha256 fragments let pip check each wheel; uv.lock records the same.
+swopp3 = [
+    "swopp3-performance-model @ https://github.com/RISE-Maritime/swopp3-performance-model/releases/download/v1.1.0/swopp3_performance_model-1.1.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl#sha256=fab927c160039b6e6876e66dd1917a735600d87cce9a2450949799536743fe62 ; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "swopp3-performance-model @ https://github.com/RISE-Maritime/swopp3-performance-model/releases/download/v1.1.0/swopp3_performance_model-1.1.0-cp312-cp312-win_amd64.whl#sha256=c3ee19f656a00830eac14525f0587b53f5d69f579cf6b849b529f8f025879180 ; sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
 
 [project.urls]
 homepage = "https://github.com/IEResearchDatalab/routetools"
+
+[tool.uv]
+# borb and h3 (the h3 extra) have no wheels and are built from source. Their
+# build requirements are unpinned, so bound them to the releases they are known
+# to build with, rather than whatever is newest on PyPI.
+build-constraint-dependencies = [
+    "cmake<4.6",
+    "cython<3.4",
+    "scikit-build<0.20",
+    "setuptools<85",
+]
 
 [tool.setuptools]
 packages = [

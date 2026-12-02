@@ -42,6 +42,11 @@ evidence that tests pass locally.
 
 - Run `uv run pre-commit run --all-files` before opening a PR. CI will run
   the same hooks and fail the PR if checks fail.
+- CI runs the test suite twice, in parallel: without extras, and with the
+  `h3` and `swopp3` extras. The 717 SWOPP3 reference tests in
+  `tests/test_parametric_model.py` skip unless the `swopp3` extra is installed
+  (`uv sync --extra swopp3`), which is possible only on Linux x86_64 and
+  Windows x64.
 
 ## Line endings
 

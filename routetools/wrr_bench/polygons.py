@@ -1,8 +1,8 @@
 from collections.abc import Iterable
 
-import h3.api.basic_int as h3
-from h3 import Polygon as H3Polygon
 from shapely.geometry import MultiPolygon, Polygon
+
+from routetools._optional import import_h3, import_optional
 
 
 def invert_polygon(
@@ -119,7 +119,14 @@ def get_h3_cells(polygons: list[dict], res: int = 5) -> set[int]:
     -------
     set[int]
         A set of h3 cells.
+
+    Raises
+    ------
+    ModuleNotFoundError
+        If the optional ``h3`` extra is not installed.
     """
+    h3 = import_h3()
+    h3_polygon = import_optional("h3", extra="h3").Polygon
     cells = set()
 
     for polygon in polygons:
@@ -128,7 +135,7 @@ def get_h3_cells(polygons: list[dict], res: int = 5) -> set[int]:
             [(lat, lon) for lon, lat in interior.coords[:]]
             for interior in polygon.interiors
         ]
-        polygon_h3 = H3Polygon(exterior, *interior)
+        polygon_h3 = h3_polygon(exterior, *interior)
         cells_polygon = h3.polygon_to_cells(polygon_h3, res)
 
         # TODO: compact_cells is not working due to a bug from the library.
@@ -155,7 +162,13 @@ def remove_border_cells(cells: set[int], num_cells: int = 1) -> set[int]:
     -------
     set[int]
         A set of h3 cells.
+
+    Raises
+    ------
+    ModuleNotFoundError
+        If the optional ``h3`` extra is not installed.
     """
+    h3 = import_h3()
     updated_cells = set()
 
     for cell in cells:
@@ -194,6 +207,11 @@ def multipolygon_to_h3_cells(
     -------
     set[int]
         A set of h3 cells.
+
+    Raises
+    ------
+    ModuleNotFoundError
+        If the optional ``h3`` extra is not installed.
     """
     polygons = []
 
