@@ -132,6 +132,12 @@ Install a specific version of the package with `pip` or `uv pip`:
 pip install git+https://github.com/IEResearchDatalab/routetools.git
 ```
 
+The circumnavigation and H3 polygon utilities need the optional `h3` extra:
+
+```{bash}
+pip install "routetools[h3] @ git+https://github.com/IEResearchDatalab/routetools.git"
+```
+
 ### Legacy current-field benchmark data
 
 To be able to run the code, you need to download oceanographic data from [Google Drive](https://drive.google.com/file/d/1jE4adphfGBOWhPETZbNcmh17m6kmOet5/view?usp=sharing). This data is stored in a zip file (15.5 GB) and should be extracted to a folder (24.0 GB).
