@@ -183,6 +183,10 @@ def load_default_land_checker(shapefile_path: Path | None = None) -> LandChecker
     land_union = unary_union([shape(record) for record in reader.shapes()])
 
     def is_on_land(lat: float, lon: float) -> bool:
+        # Natural Earth is in [-180, 180]; the SWOPP3 runner writes Pacific
+        # tracks unwrapped (east of 180), so map those longitudes back.
+        if lon > 180.0 or lon < -180.0:
+            lon = (lon + 180.0) % 360.0 - 180.0
         return bool(land_union.contains(Point(lon, lat)))
 
     return is_on_land
