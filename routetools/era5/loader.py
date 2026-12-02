@@ -300,6 +300,7 @@ def _build_field_closure(
     order: int = 1,
     mode: str = "nearest",
     add_time_variant_attr: bool = False,
+    b_is_angle: bool = False,
 ) -> Callable[
     [jnp.ndarray, jnp.ndarray, jnp.ndarray],
     tuple[jnp.ndarray, jnp.ndarray],
@@ -321,6 +322,10 @@ def _build_field_closure(
         Boundary mode for ``map_coordinates``.
     add_time_variant_attr : bool
         If ``True``, mark the returned function as ``time_variant``.
+    b_is_angle : bool
+        If ``True``, ``data_b`` is an angle in degrees.  It is interpolated
+        through its sine and cosine and returned modulo 360, so that 350
+        and 10 degrees give 0 (or 360) degrees, not 180.
 
     Returns
     -------
@@ -330,14 +335,20 @@ def _build_field_closure(
     dep_offset = jnp.float32(departure_offset_h)
     use_cubic = order >= 3
 
+    if b_is_angle:
+        rad_b = jnp.deg2rad(data_b)
+        components = [data_a, jnp.sin(rad_b), jnp.cos(rad_b)]
+    else:
+        components = [data_a, data_b]
+
     # For cubic interpolation, prefilter once at load time so that
     # the inner closure only needs JIT-compatible arithmetic.
     if use_cubic:
-        coeffs_a, npad = prefilter_cubic(np.asarray(data_a))
-        coeffs_b, _ = prefilter_cubic(np.asarray(data_b))
+        prefiltered = [prefilter_cubic(np.asarray(c)) for c in components]
+        coeffs = [c for c, _ in prefiltered]
+        npad = prefiltered[0][1]
     else:
-        coeffs_a = data_a
-        coeffs_b = data_b
+        coeffs = components
         npad = 0
 
     def _field(
@@ -381,9 +392,7 @@ def _build_field_closure(
         lon_equivalent = lon + 360.0 * jnp.round(
             (0.5 * (lon_min + lon_max) - lon) / 360.0
         )
-        equivalent_in_bounds = (lon_equivalent >= lon_min) & (
-            lon_equivalent <= lon_max
-        )
+        equivalent_in_bounds = (lon_equivalent >= lon_min) & (lon_equivalent <= lon_max)
         lon = jnp.where(equivalent_in_bounds, lon_equivalent, lon)
 
         # Build coordinates: [t, lat, lon]
@@ -394,15 +403,17 @@ def _build_field_closure(
 
         # Interpolate
         if use_cubic:
-            a = map_coordinates_cubic(coeffs_a, coords.T, npad=npad)
-            b = map_coordinates_cubic(coeffs_b, coords.T, npad=npad)
+            values = [map_coordinates_cubic(c, coords.T, npad=npad) for c in coeffs]
         else:
-            a = jax.scipy.ndimage.map_coordinates(
-                coeffs_a, coords.T, order=order, mode=mode
-            )
-            b = jax.scipy.ndimage.map_coordinates(
-                coeffs_b, coords.T, order=order, mode=mode
-            )
+            values = [
+                jax.scipy.ndimage.map_coordinates(c, coords.T, order=order, mode=mode)
+                for c in coeffs
+            ]
+        a = values[0]
+        if b_is_angle:
+            b = jnp.mod(jnp.rad2deg(jnp.arctan2(values[1], values[2])), 360.0)
+        else:
+            b = values[1]
 
         # Reshape if needed
         if shape is not None:
@@ -622,7 +633,8 @@ def load_era5_wavefield(
     The returned function has the signature
     ``(lon, lat, t) -> (hs, mwd)``
     where ``hs`` is significant wave height in metres and ``mwd`` is mean wave
-    direction in degrees from North.
+    direction in degrees from North (modulo 360).  The direction is
+    interpolated as an angle, through its sine and cosine.
 
     Parameters
     ----------
@@ -739,6 +751,7 @@ def load_era5_wavefield(
         order=order,
         mode="nearest",
         add_time_variant_attr=False,
+        b_is_angle=True,
     )
 
 
