@@ -19,13 +19,23 @@ concurrency:
 # step below is a plain shell command instead of a third-party `uses:` action.
 jobs:
   default-shell:
-    name: Default shell
+    name: Default shell (${{ matrix.extras || 'no extras' }})
     runs-on: "ubuntu-latest"
     strategy:
+      # Finish both jobs, so that a failure in one doesn't hide the other
+      fail-fast: false
       matrix:
         python-version: ["3.12"]
+        # The tests that need an optional extra skip without it, so a second
+        # job, in parallel, installs them: the h3 tests and the 717 SWOPP3
+        # reference tests in tests/test_parametric_model.py.
+        extras: ["", "h3 swopp3"]
     env:
       UV_PYTHON: ${{ matrix.python-version }}
+      # Use uv's own Python build, whatever Python the runner image has. It has
+      # the headers that the h3 source build needs (h3 4.0.0b2 has no wheels).
+      UV_PYTHON_PREFERENCE: only-managed
+      EXTRAS: ${{ matrix.extras }}
     steps:
       - name: Check out repository
         env:
@@ -45,5 +55,11 @@ jobs:
         run: uv run --no-project python tools/tools_parse_uv_lock.py
       - name: Test with pytest
         run: |
-          uv sync --dev --frozen
+          extras=()
+          for extra in $EXTRAS; do extras+=(--extra "$extra"); done
+          uv sync --dev --frozen "${extras[@]}"
+          if [ -n "$EXTRAS" ]; then
+            # Fail here, instead of skipping the tests, if an extra is missing
+            uv run python -c "import h3, swopp3_performance_model"
+          fi
           uv run pytest

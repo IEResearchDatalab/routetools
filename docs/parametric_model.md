@@ -3,6 +3,10 @@
 This document describes the closed-form parametric model reverse-engineered
 from the SWOPP3 performance model binary (`swopp3_performance_model`).
 
+`tests/test_parametric_model.py` compares the model with that binary, version
+1.1.0 from RISE Maritime's public release, installed by `uv sync --extra swopp3`
+(Linux x86_64 and Windows x64 only; elsewhere those tests skip).
+
 ## Reference Vessel
 
 The SWOPP3 performance model is calibrated for a specific vessel:
