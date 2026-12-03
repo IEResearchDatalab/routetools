@@ -33,6 +33,13 @@ ARMS = {
     "out_K20": ("Output check + K=20", "#6a4ce2", "D"),
     "out_K15_lat3": ("Output check + K=15 + lat x3", "#f2a600", "v"),
     "out_K20_lat3": ("Output check + K=20 + lat x3", "#ee7fac", "P"),
+    "K15_indep8": ("K=15, best of 8 runs", "#257de0", "o"),
+    "K15_big": ("K=15, one run, popsize x8", "#f47230", "^"),
+    "K15_isl8": ("K=15, 8 islands", "#00b894", "s"),
+    "K15_isl8_mig10": ("8 islands, migrate /10", "#f2a600", "D"),
+    "K15_isl8_mig25": ("8 islands, migrate /25", "#ee7fac", "v"),
+    "K15_ipop": ("K=15, IPOP restarts", "#6a4ce2", "P"),
+    "K15_isl8_709": ("8 islands, 709 waypoints", "#008a17", "X"),
 }
 
 

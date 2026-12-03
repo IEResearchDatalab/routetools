@@ -30,6 +30,7 @@ from routetools.era5.loader import (
     load_era5_windfield,
     load_natural_earth_land_mask,
 )
+from routetools.land_rule import official_land_points
 from routetools.swopp3 import SWOPP3_CASES, case_endpoints
 from routetools.swopp3_runner import run_optimised_departure
 
@@ -75,6 +76,23 @@ ARM_SPECS: dict[str, dict] = {
     "out_K15_lat3": {"check_output_land": True, "K": 15, "lat_sigma_scale": 3.0},
     "out_K20_lat3": {"check_output_land": True, "K": 20, "lat_sigma_scale": 3.0},
 }
+# Equal-budget (200k evaluations) exploration strategies at K=15.
+_K15 = {"check_output_land": True, "K": 15}
+for _n in (4, 5, 6, 7):
+    ARM_SPECS[f"out_K15_s{_n}"] = _K15 | {"seed_offset": _n}
+ARM_SPECS |= {
+    "K15_big": _K15 | {"popsize": 1600, "maxfevals": 200_000},
+    "K15_isl8": _K15 | {"islands": 8},
+    "K15_isl8_mig10": _K15 | {"islands": 8, "migration_interval": 10},
+    "K15_isl8_mig25": _K15 | {"islands": 8, "migration_interval": 25},
+    # IPOP-style restarts: (popsize, maxfevals) per run, best legal kept.
+    "K15_ipop": _K15
+    | {"restarts": [(200, 25_000), (400, 50_000), (800, 100_000), (200, 25_000)]},
+    "K15_isl8_709": _K15 | {"islands": 8, "n_points": 709},
+    "out_K15_709": _K15 | {"n_points": 709},
+}
+TWS_MAX, HS_MAX = 20.0, 7.0
+
 # Seed replicates of the K>=15 arms: "<arm>_s<n>" adds 1000 * n to the seed.
 for _base in ("out_K15", "out_K20", "out_K15_lat3", "out_K20_lat3"):
     for _n in (1, 2, 3):
@@ -120,23 +138,38 @@ def main() -> None:
             spec = dict(ARM_SPECS[arm])
             use_repair = spec.pop("repair", False)
             seed = month + 1000 * spec.pop("seed_offset", 0)
+            n_points = spec.pop("n_points", args.n_points)
+            restarts = spec.pop("restarts", [(None, None)])
             repair.n_repaired = repair.n_failed = 0
             t0 = time.time()
-            res = run_optimised_departure(
-                args.case,
-                dep,
-                vectorfield=wind,
-                windfield=wind,
-                wavefield=wave,
-                land=land,
-                departure_offset_h=off,
-                n_points=args.n_points,
-                verbosity=0,
-                seed=seed,
-                route_repair=repair if use_repair else None,
-                **(kw | spec),
-            )
-            c = res.cmaes_result
+            best = None
+            for r, (pop, fevals) in enumerate(restarts):
+                extra = {} if pop is None else {"popsize": pop, "maxfevals": fevals}
+                res = run_optimised_departure(
+                    args.case,
+                    dep,
+                    vectorfield=wind,
+                    windfield=wind,
+                    wavefield=wave,
+                    land=land,
+                    departure_offset_h=off,
+                    n_points=n_points,
+                    verbosity=0,
+                    seed=seed + 31 * r,
+                    route_repair=repair if use_repair else None,
+                    **(kw | spec | extra),
+                )
+                cand = res.cmaes_result
+                on_land = int(np.asarray(land(jnp.asarray(cand.curve))).sum())
+                legal = (
+                    on_land == 0
+                    and cand.max_tws_mps <= TWS_MAX
+                    and cand.max_hs_m <= HS_MAX
+                )
+                key = (not legal, cand.energy_mwh)
+                if best is None or key < best[0]:
+                    best = (key, cand)
+            c = best[1]
             curve = np.asarray(c.curve)
             row = {
                 "departure": dep.strftime("%Y-%m-%d"),
@@ -147,6 +180,10 @@ def main() -> None:
                 "max_hs": c.max_hs_m,
                 "max_lat": float(curve[:, 1].max()),
                 "on_land_pts": int(np.asarray(land(jnp.asarray(curve))).sum()),
+                # SWOPP3 rule: 30-min great-circle resampling vs NE 1:10m
+                "official_land_pts": official_land_points(
+                    curve, float(case["passage_hours"])
+                ),
                 "n_repaired": repair.n_repaired,
                 "n_repair_failed": repair.n_failed,
                 "wall_s": time.time() - t0,
