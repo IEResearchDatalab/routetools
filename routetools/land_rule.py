@@ -15,7 +15,12 @@ from functools import cache
 import numpy as np
 import shapely
 
-__all__ = ["resample_track_gc", "official_land_points", "load_ne10m_land"]
+__all__ = [
+    "resample_track_gc",
+    "official_land_points",
+    "track_segments_on_land",
+    "load_ne10m_land",
+]
 
 
 def resample_track_gc(
@@ -85,3 +90,15 @@ def official_land_points(
     pts = resample_track_gc(curve, passage_hours, dt_minutes)
     lon = (pts[:, 0] + 180.0) % 360.0 - 180.0
     return int(shapely.contains_xy(land, lon, pts[:, 1]).sum())
+
+
+def track_segments_on_land(curve: np.ndarray, land=None) -> bool:
+    """Return whether any segment of a track touches land ("no part" rule).
+
+    Segments are straight in ``(lon, lat)``; at 30-minute spacing they differ
+    from the great-circle legs by metres.
+    """
+    land = load_ne10m_land() if land is None else land
+    pts = np.asarray(curve, dtype=np.float64).copy()
+    pts[:, 0] = (pts[:, 0] + 180.0) % 360.0 - 180.0
+    return bool(shapely.intersects(land, shapely.linestrings(pts)))

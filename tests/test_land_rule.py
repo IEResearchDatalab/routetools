@@ -27,3 +27,14 @@ def test_land_between_waypoints_is_caught():
     curve = np.array([[0.0, 0.0], [10.0, 0.0]])
     assert official_land_points(curve, passage_hours=10.0, land=island) > 0
     assert official_land_points(curve + [0, 3.0], 10.0, land=island) == 0
+
+
+def test_segment_check_catches_land_the_point_samples_miss():
+    from routetools.land_rule import track_segments_on_land
+
+    cape = box(4.9, -1.0, 5.1, 1.0)  # thinner than the 30-min sampling step
+    curve = np.array([[0.0, 0.0], [10.0, 0.0]])
+    # 2.5 h: samples at x = 0, 2, 4, 6, 8, 10 straddle the cape
+    assert official_land_points(curve, passage_hours=2.5, land=cape) == 0
+    assert track_segments_on_land(curve, land=cape)
+    assert not track_segments_on_land(curve + [0, 3.0], land=cape)
