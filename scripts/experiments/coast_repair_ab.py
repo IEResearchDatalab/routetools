@@ -59,14 +59,21 @@ CMAES_KW = dict(
 )
 
 
-# arm name -> (use coast repair, latitude sigma multiplier)
-ARM_SPECS = {
-    "baseline": (False, 1.0),
-    "repair": (True, 1.0),
-    "lat2": (False, 2.0),
-    "lat3": (False, 3.0),
-    "repair_lat2": (True, 2.0),
-    "repair_lat3": (True, 3.0),
+# arm name -> overrides of CMAES_KW; "repair" switches on coast repair.
+ARM_SPECS: dict[str, dict] = {
+    "baseline": {},
+    "repair": {"repair": True},
+    "lat2": {"lat_sigma_scale": 2.0},
+    "lat3": {"lat_sigma_scale": 3.0},
+    "repair_lat2": {"repair": True, "lat_sigma_scale": 2.0},
+    "repair_lat3": {"repair": True, "lat_sigma_scale": 3.0},
+    # check_output_land: the returned 178-point route is land-checked too
+    "out": {"check_output_land": True},
+    "out_lat3": {"check_output_land": True, "lat_sigma_scale": 3.0},
+    "out_K15": {"check_output_land": True, "K": 15},
+    "out_K20": {"check_output_land": True, "K": 20},
+    "out_K15_lat3": {"check_output_land": True, "K": 15, "lat_sigma_scale": 3.0},
+    "out_K20_lat3": {"check_output_land": True, "K": 20, "lat_sigma_scale": 3.0},
 }
 
 
@@ -106,7 +113,8 @@ def main() -> None:
         epoch = load_dataset_epoch(wind_p, **win)
         off = (dep - epoch).total_seconds() / 3600.0
         for arm in args.arms.split(","):
-            use_repair, lat_scale = ARM_SPECS[arm]
+            spec = dict(ARM_SPECS[arm])
+            use_repair = spec.pop("repair", False)
             repair.n_repaired = repair.n_failed = 0
             t0 = time.time()
             res = run_optimised_departure(
@@ -121,8 +129,7 @@ def main() -> None:
                 verbosity=0,
                 seed=month,
                 route_repair=repair if use_repair else None,
-                lat_sigma_scale=lat_scale,
-                **kw,
+                **(kw | spec),
             )
             c = res.cmaes_result
             curve = np.asarray(c.curve)

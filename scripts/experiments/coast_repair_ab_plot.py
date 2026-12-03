@@ -27,6 +27,12 @@ ARMS = {
     "lat3": ("Latitude spread x3", "#6a4ce2", "D"),
     "repair_lat2": ("Repair + latitude x2", "#f2a600", "v"),
     "repair_lat3": ("Repair + latitude x3", "#ee7fac", "P"),
+    "out": ("Output land check", "#257de0", "o"),
+    "out_lat3": ("Output check + lat x3", "#00b894", "s"),
+    "out_K15": ("Output check + K=15", "#f47230", "^"),
+    "out_K20": ("Output check + K=20", "#6a4ce2", "D"),
+    "out_K15_lat3": ("Output check + K=15 + lat x3", "#f2a600", "v"),
+    "out_K20_lat3": ("Output check + K=20 + lat x3", "#ee7fac", "P"),
 }
 
 
@@ -40,12 +46,12 @@ def _style(ax):
     ax.set_axisbelow(True)
 
 
-def plot_energy(df: pd.DataFrame, out: Path, title: str) -> None:
+def plot_energy(df: pd.DataFrame, out: Path, title: str, ref: str = "baseline") -> None:
     """Plot per-departure energy for every arm and the change vs baseline."""
     piv = df.pivot(index="departure", columns="arm", values="energy_mwh")
     arms = [a for a in ARMS if a in piv.columns]
     piv = piv[arms].dropna()
-    others = [a for a in arms if a != "baseline"]
+    others = [a for a in arms if a != ref]
     labels = pd.to_datetime(piv.index).strftime("%b")
     x = np.arange(len(piv))
 
@@ -77,7 +83,7 @@ def plot_energy(df: pd.DataFrame, out: Path, title: str) -> None:
     summary = []
     for k, arm in enumerate(others):
         name, color, _ = ARMS[arm]
-        change = 100 * (piv[arm] - piv["baseline"]) / piv["baseline"]
+        change = 100 * (piv[arm] - piv[ref]) / piv[ref]
         pos = x - 0.4 + width * (k + 0.5)
         a2.bar(pos, change, width=width * 0.9, color=color, label=name)
         if len(others) == 1:
@@ -91,13 +97,13 @@ def plot_energy(df: pd.DataFrame, out: Path, title: str) -> None:
                     fontsize=8,
                     color=INK,
                 )
-        total = 100 * (piv[arm].sum() / piv["baseline"].sum() - 1)
+        total = 100 * (piv[arm].sum() / piv[ref].sum() - 1)
         summary.append(
             f"{name}: lower in {int((change < 0).sum())}/{len(change)}, "
             f"median {np.median(change):+.1f}%, total {total:+.1f}%"
         )
     a2.axhline(0, color=INK2, lw=1)
-    a2.set_ylabel("Change vs no repair (%)\nbelow 0 = better", color=INK)
+    a2.set_ylabel(f"Change vs {ARMS[ref][0]} (%)\nbelow 0 = better", color=INK)
     a2.set_xticks(x, labels)
     _style(a2)
     a2.set_title("\n".join(summary), color=INK2, loc="left", fontsize=9)
@@ -168,11 +174,15 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("results_dirs", nargs="+", help="first one receives the plots")
     p.add_argument("--case", default="AO_WPS")
+    p.add_argument("--ref", default="baseline", help="arm others are compared to")
+    p.add_argument("--arms", default=None, help="comma list; default all")
     args = p.parse_args()
     dirs = [Path(d) for d in args.results_dirs]
     out = dirs[0]
     df = pd.concat([pd.read_csv(d / "results.csv") for d in dirs])
     df = df.drop_duplicates(["departure", "arm"], keep="first")
+    if args.arms:
+        df = df[df.arm.isin(args.arms.split(","))]
     routes = {}
     for d in reversed(dirs):
         routes.update(dict(np.load(d / "routes.npz")))
@@ -180,6 +190,7 @@ def main() -> None:
         df,
         out,
         f"{args.case}: CMA-ES energy per departure (1st of month, 2024)",
+        ref=args.ref,
     )
     plot_routes(df, routes, out, args.case)
 
