@@ -929,6 +929,7 @@ def load_natural_earth_land_mask(
     ne_resolution: str = "10m",
     interpolate: int = 50,
     avoidance_resolution_scale: int = 2,
+    all_touched: bool = True,
 ) -> Land:
     """Create a high-resolution land mask from Natural Earth shapefiles.
 
@@ -955,6 +956,11 @@ def load_natural_earth_land_mask(
     avoidance_resolution_scale : int
         Shared A* grid scale used by rerouting on the returned ``Land``
         object. Lower values are faster and coarser.
+    all_touched : bool
+        If True (default), every cell the polygons touch is land, which
+        enlarges land by up to one cell.  If False, a cell is land only when
+        its centre is inside a polygon, which follows the coastline more
+        closely but can miss features narrower than a cell.
 
     Returns
     -------
@@ -1055,7 +1061,7 @@ def load_natural_earth_land_mask(
             transform=transform,
             fill=0,
             dtype=np.uint8,
-            all_touched=True,  # mark cells touched by polygon boundary
+            all_touched=all_touched,  # True: mark cells touched by boundary
         )
         # Flip latitude so row 0 = lat_min (south), matching
         # Land.y = linspace(lat_min, lat_max, n_lat).
