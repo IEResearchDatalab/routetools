@@ -90,6 +90,7 @@ ARM_SPECS |= {
     | {"restarts": [(200, 25_000), (400, 50_000), (800, 100_000), (200, 25_000)]},
     "K15_isl8_709": _K15 | {"islands": 8, "n_points": 709},
     "out_K15_709": _K15 | {"n_points": 709},
+    "out_709": {"check_output_land": True, "n_points": 709},
 }
 TWS_MAX, HS_MAX = 20.0, 7.0
 
