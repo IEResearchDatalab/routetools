@@ -576,6 +576,8 @@ def _cma_evolution_strategy(
     snapshot_callback: CmaesSnapshotCallback | None = None,
     route_repair: RouteRepair | None = None,
     check_output_land: bool = False,
+    islands: int = 1,
+    migration_interval: int = 0,
     **kwargs: dict[str, Any],
 ) -> cma.CMAEvolutionStrategy:
     curve: jnp.ndarray
@@ -599,11 +601,21 @@ def _cma_evolution_strategy(
     if bounds is not None:
         inopts["bounds"] = bounds
     inopts |= kwargs
-    es = cma.CMAEvolutionStrategy(
-        x0,
-        sigma0,
-        inopts=inopts,
-    )
+    # Island model: independent CMA-ES instances, each with its own seed,
+    # scored together in one batch.  Every ``migration_interval``
+    # generations each island receives its ring neighbour's best solution
+    # through pycma's ``inject``.  ``islands=1`` is the plain CMA-ES loop.
+    if islands > 1 and (keep_top > 0 or snapshot_callback is not None):
+        raise ValueError("islands > 1 does not support keep_top or snapshots")
+    es_list = []
+    for i in range(islands):
+        opts = dict(inopts)
+        if islands > 1 and not jnp.isnan(seed):
+            opts["seed"] = int(seed) + 7919 * i
+        es_list.append(cma.CMAEvolutionStrategy(x0, sigma0, inopts=opts))
+    es = es_list[0]
+    batch = popsize * islands
+    generation = 0
     # Check if the land penalization is consistent
     if land is not None:
         assert penalty is not None, "penalty must be a number"
@@ -615,8 +627,14 @@ def _cma_evolution_strategy(
     top_costs: jnp.ndarray = jnp.full((num_top,), jnp.inf)
 
     # Optimization loop
-    while not es.stop():
-        X = es.ask()  # sample len(X) candidate solutions
+    while not all(e.stop() for e in es_list):
+        active = [e for e in es_list if not e.stop()]
+        X_parts = [e.ask() for e in active]  # sample candidate solutions
+        X = [x for part in X_parts for x in part]
+        n_real = len(X)
+        if islands > 1:
+            # Keep the batch shape fixed as islands stop (avoids re-JIT).
+            X = X + [X[0]] * (batch - n_real)
 
         # Transform controls into curves at L_eval resolution for
         # accurate energy quadrature (Δt₂).
@@ -686,11 +704,22 @@ def _cma_evolution_strategy(
                     cost = cost.at[idx_worst[i]].set(top_costs[i])
                     curve = curve.at[idx_worst[i], ...].set(top_curves[i, ...])
 
+        X, cost, curve = X[:n_real], cost[:n_real], curve[:n_real]
         generation_best_index = int(jnp.argmin(cost))
         generation_best_curve = curve[generation_best_index]
         generation_best_cost = float(cost[generation_best_index])
 
-        es.tell(X, cost.tolist())  # update the optimizer
+        start = 0
+        for e, part in zip(active, X_parts, strict=True):
+            e.tell(part, cost[start : start + len(part)].tolist())  # update
+            start += len(part)
+        generation += 1
+        migrate = migration_interval > 0 and len(active) > 1
+        if migrate and generation % migration_interval == 0:
+            bests = [e.best.x for e in active]
+            for i, e in enumerate(active):
+                e.inject([bests[i - 1]])
+        es = min(es_list, key=lambda e: e.best.f)
         if verbose:
             es.disp()
 
@@ -781,6 +810,8 @@ def optimize(
     route_repair: RouteRepair | None = None,
     lat_sigma_scale: float = 1.0,
     check_output_land: bool = False,
+    islands: int = 1,
+    migration_interval: int = 0,
 ) -> tuple[jnp.ndarray, dict[str, Any]]:
     """
     Solve the vessel routing problem for a given vector field.
@@ -879,6 +910,13 @@ def optimize(
         Per-dimension ``[lower, upper]`` bounds for CMA-ES control-point
         parameters.  Each list has length ``2*(K-2)``.  ``None`` disables
         bounds (default).
+    islands : int, optional
+        Number of independent CMA-ES populations (island model), each with
+        ``popsize`` and ``maxfevals``, scored together in one batch; the best
+        island's result is returned.  Default 1 (plain CMA-ES).
+    migration_interval : int, optional
+        Every this many generations, each island receives the best solution
+        of its ring neighbour (pycma ``inject``).  0 disables migration.
     check_output_land : bool, optional
         Also apply the land penalty to each candidate's route at the output
         resolution ``L`` (when it differs from the evaluation resolution), so
@@ -996,6 +1034,8 @@ def optimize(
         snapshot_callback=snapshot_callback,
         route_repair=route_repair,
         check_output_land=check_output_land,
+        islands=islands,
+        migration_interval=migration_interval,
         **(
             {"CMA_stds": [1.0, float(lat_sigma_scale)] * (len(x0) // 2)}
             if lat_sigma_scale != 1.0

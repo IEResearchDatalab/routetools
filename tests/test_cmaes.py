@@ -455,3 +455,41 @@ def test_cmaes_check_output_land_penalizes_output_resolution(L: int = 16):
     assert L not in land_off.lengths
     assert L in land_on.lengths
     assert float(curve_on[:, 1].max()) <= 0.3
+
+
+@pytest.mark.parametrize("migration_interval", [0, 2])
+def test_cmaes_islands(migration_interval: int, monkeypatch, L: int = 32):
+    """Islands run as separate CMA-ES instances; migration injects bests."""
+    import cma
+
+    from routetools.vectorfield import vectorfield_zero
+
+    injected = []
+    real_inject = cma.CMAEvolutionStrategy.inject
+
+    def spy(self, solutions, *args, **kwargs):
+        injected.append(len(solutions))
+        return real_inject(self, solutions, *args, **kwargs)
+
+    monkeypatch.setattr(cma.CMAEvolutionStrategy, "inject", spy)
+    curve, info = optimize(
+        vectorfield_zero,
+        src=jnp.array([0.0, 0.0]),
+        dst=jnp.array([6.0, 0.0]),
+        travel_stw=1,
+        L=L,
+        K=5,
+        popsize=8,
+        sigma0=1,
+        maxfevals=160,
+        seed=1,
+        verbose=False,
+        islands=3,
+        migration_interval=migration_interval,
+    )
+    assert curve.shape == (L, 2)
+    assert info["cost"] <= 6.5  # straight line costs 6
+    if migration_interval:
+        assert injected and set(injected) == {1}
+    else:
+        assert not injected
