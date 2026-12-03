@@ -746,6 +746,7 @@ def optimize(
     bounds: list[list[float]] | None = None,
     snapshot_callback: CmaesSnapshotCallback | None = None,
     route_repair: RouteRepair | None = None,
+    lat_sigma_scale: float = 1.0,
 ) -> tuple[jnp.ndarray, dict[str, Any]]:
     """
     Solve the vessel routing problem for a given vector field.
@@ -844,6 +845,10 @@ def optimize(
         Per-dimension ``[lower, upper]`` bounds for CMA-ES control-point
         parameters.  Each list has length ``2*(K-2)``.  ``None`` disables
         bounds (default).
+    lat_sigma_scale : float, optional
+        Multiplier on the initial sampling step of the latitude coordinate
+        of every control point (longitude keeps ``sigma0``), via pycma's
+        ``CMA_stds``.  Values > 1 explore wider in latitude.  Default 1.0.
     route_repair : callable, optional
         Maps a batch of routes ``(W, L, 2)`` (numpy) to repaired routes of
         the same shape, e.g. :class:`routetools.coast_repair.CoastRepair`.
@@ -952,6 +957,11 @@ def optimize(
         bounds=bounds,
         snapshot_callback=snapshot_callback,
         route_repair=route_repair,
+        **(
+            {"CMA_stds": [1.0, float(lat_sigma_scale)] * (len(x0) // 2)}
+            if lat_sigma_scale != 1.0
+            else {}
+        ),
     )
     time_end = time.time()
     if verbose:

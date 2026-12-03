@@ -375,3 +375,39 @@ def test_cmaes_route_repair_scores_and_returns_repaired_routes(L: int = 32):
     assert any(s == (8, L, 2) for s in seen)  # population batches repaired
     assert curve.shape == (L, 2)
     assert float(curve[:, 1].max()) <= 0.5 + 1e-6  # returned route repaired
+
+
+def test_cmaes_lat_sigma_scale_widens_latitude_sampling(L: int = 32):
+    """lat_sigma_scale scales only the latitude coordinates' initial step."""
+    import numpy as np
+
+    from routetools.vectorfield import vectorfield_zero
+
+    def first_population_spread(scale: float) -> np.ndarray:
+        first = []
+
+        def grab(snap):
+            if not first:
+                first.append(np.asarray(snap["population_curves"]))
+
+        optimize(
+            vectorfield_zero,
+            src=jnp.array([0.0, 0.0]),
+            dst=jnp.array([6.0, 0.0]),
+            travel_stw=1,
+            L=L,
+            K=6,
+            popsize=200,
+            sigma0=0.2,
+            maxfevals=200,
+            seed=3,
+            verbose=False,
+            snapshot_callback=grab,
+            lat_sigma_scale=scale,
+        )
+        mid = first[0][:, L // 2, :]  # midpoint of each candidate route
+        return mid.std(axis=0)
+
+    base, wide = first_population_spread(1.0), first_population_spread(3.0)
+    assert wide[1] / base[1] == pytest.approx(3.0, rel=0.2)  # latitude x3
+    assert wide[0] / base[0] == pytest.approx(1.0, rel=0.2)  # longitude same
