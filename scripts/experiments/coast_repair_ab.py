@@ -75,6 +75,10 @@ ARM_SPECS: dict[str, dict] = {
     "out_K15_lat3": {"check_output_land": True, "K": 15, "lat_sigma_scale": 3.0},
     "out_K20_lat3": {"check_output_land": True, "K": 20, "lat_sigma_scale": 3.0},
 }
+# Seed replicates of the K>=15 arms: "<arm>_s<n>" adds 1000 * n to the seed.
+for _base in ("out_K15", "out_K20", "out_K15_lat3", "out_K20_lat3"):
+    for _n in (1, 2, 3):
+        ARM_SPECS[f"{_base}_s{_n}"] = ARM_SPECS[_base] | {"seed_offset": _n}
 
 
 def main() -> None:
@@ -115,6 +119,7 @@ def main() -> None:
         for arm in args.arms.split(","):
             spec = dict(ARM_SPECS[arm])
             use_repair = spec.pop("repair", False)
+            seed = month + 1000 * spec.pop("seed_offset", 0)
             repair.n_repaired = repair.n_failed = 0
             t0 = time.time()
             res = run_optimised_departure(
@@ -127,7 +132,7 @@ def main() -> None:
                 departure_offset_h=off,
                 n_points=args.n_points,
                 verbosity=0,
-                seed=month,
+                seed=seed,
                 route_repair=repair if use_repair else None,
                 **(kw | spec),
             )
