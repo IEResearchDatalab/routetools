@@ -30,7 +30,7 @@ from routetools.era5.loader import (
     load_era5_windfield,
     load_natural_earth_land_mask,
 )
-from routetools.land_rule import official_land_points
+from routetools.land_rule import official_land_points, track_segments_on_land
 from routetools.swopp3 import SWOPP3_CASES, case_endpoints
 from routetools.swopp3_runner import run_optimised_departure
 
@@ -108,12 +108,19 @@ def main() -> None:
     p.add_argument("--clearance", type=float, default=0.03)
     p.add_argument("--n-points", type=int, default=178)
     p.add_argument("--arms", default="baseline,repair")
+    p.add_argument(
+        "--centre-raster",
+        action="store_true",
+        help="land raster marks only cells whose centre is on land",
+    )
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
     case = SWOPP3_CASES[args.case]
     wind_p, wave_p, lon_r, lat_r = DATA[case["route"]]
-    land = load_natural_earth_land_mask(lon_r, lat_r)
+    land = load_natural_earth_land_mask(
+        lon_r, lat_r, all_touched=not args.centre_raster
+    )
     src, dst = (np.asarray(x, dtype=float) for x in case_endpoints(args.case))
     repair = CoastRepair.from_natural_earth(
         lon_r, lat_r, clearance=args.clearance, ports=[src, dst]
@@ -160,9 +167,9 @@ def main() -> None:
                     **(kw | spec | extra),
                 )
                 cand = res.cmaes_result
-                on_land = int(np.asarray(land(jnp.asarray(cand.curve))).sum())
+                # Legal: no segment on NE 1:10m land, within weather limits.
                 legal = (
-                    on_land == 0
+                    not track_segments_on_land(np.asarray(cand.curve))
                     and cand.max_tws_mps <= TWS_MAX
                     and cand.max_hs_m <= HS_MAX
                 )
@@ -184,6 +191,7 @@ def main() -> None:
                 "official_land_pts": official_land_points(
                     curve, float(case["passage_hours"])
                 ),
+                "segments_on_land": track_segments_on_land(curve),
                 "n_repaired": repair.n_repaired,
                 "n_repair_failed": repair.n_failed,
                 "wall_s": time.time() - t0,
