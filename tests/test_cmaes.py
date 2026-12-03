@@ -343,3 +343,153 @@ def test_cmaes_snapshot_callback_receives_iteration_population():
     assert all(item["best_shape"] == (20, 2) for item in snapshots)
     assert all(isinstance(item["generation_best_index"], int) for item in snapshots)
     assert all(item["best_cost"] >= 0 for item in snapshots)
+
+
+def test_cmaes_route_repair_scores_and_returns_repaired_routes(L: int = 32):
+    """Every candidate passes through route_repair, as does the result."""
+    import numpy as np
+
+    from routetools.vectorfield import vectorfield_zero
+
+    seen = []
+
+    def clamp_y(curves: np.ndarray) -> np.ndarray:
+        seen.append(curves.shape)
+        out = np.array(curves, copy=True)
+        out[..., 1] = np.minimum(out[..., 1], 0.5)
+        return out
+
+    curve, _ = optimize(
+        vectorfield_zero,
+        src=jnp.array([0.0, 0.0]),
+        dst=jnp.array([6.0, 0.0]),
+        travel_stw=1,
+        L=L,
+        popsize=8,
+        sigma0=1,
+        maxfevals=80,
+        seed=1,
+        verbose=False,
+        route_repair=clamp_y,
+    )
+    assert any(s == (8, L, 2) for s in seen)  # population batches repaired
+    assert curve.shape == (L, 2)
+    assert float(curve[:, 1].max()) <= 0.5 + 1e-6  # returned route repaired
+
+
+def test_cmaes_lat_sigma_scale_widens_latitude_sampling(L: int = 32):
+    """lat_sigma_scale scales only the latitude coordinates' initial step."""
+    import numpy as np
+
+    from routetools.vectorfield import vectorfield_zero
+
+    def first_population_spread(scale: float) -> np.ndarray:
+        first = []
+
+        def grab(snap):
+            if not first:
+                first.append(np.asarray(snap["population_curves"]))
+
+        optimize(
+            vectorfield_zero,
+            src=jnp.array([0.0, 0.0]),
+            dst=jnp.array([6.0, 0.0]),
+            travel_stw=1,
+            L=L,
+            K=6,
+            popsize=200,
+            sigma0=0.2,
+            maxfevals=200,
+            seed=3,
+            verbose=False,
+            snapshot_callback=grab,
+            lat_sigma_scale=scale,
+        )
+        mid = first[0][:, L // 2, :]  # midpoint of each candidate route
+        return mid.std(axis=0)
+
+    base, wide = first_population_spread(1.0), first_population_spread(3.0)
+    assert wide[1] / base[1] == pytest.approx(3.0, rel=0.2)  # latitude x3
+    assert wide[0] / base[0] == pytest.approx(1.0, rel=0.2)  # longitude same
+
+
+def test_cmaes_check_output_land_penalizes_output_resolution(L: int = 16):
+    """With check_output_land, routes are land-checked at L, not only L_eval."""
+    from routetools.vectorfield import vectorfield_zero
+
+    class RecordingLand:
+        """Land stand-in: 'land' is y > 0.3, checked only at length L."""
+
+        def __init__(self):
+            self.lengths = set()
+
+        def penalization(self, curve, penalty):
+            self.lengths.add(curve.shape[1])
+            if curve.shape[1] != L:
+                return jnp.zeros(curve.shape[0])
+            return jnp.sum(curve[..., 1] > 0.3, axis=1) * penalty
+
+    def run(check: bool):
+        land = RecordingLand()
+        curve, _ = optimize(
+            vectorfield_zero,
+            src=jnp.array([0.0, 0.0]),
+            dst=jnp.array([6.0, 0.0]),
+            travel_time=6.0,
+            dt_eval_minutes=6.0,  # L_eval = 61 != L
+            L=L,
+            K=5,
+            popsize=10,
+            sigma0=2,
+            maxfevals=300,
+            seed=2,
+            verbose=False,
+            land=land,
+            penalty=1e6,
+            check_output_land=check,
+        )
+        return land, curve
+
+    land_off, _ = run(False)
+    land_on, curve_on = run(True)
+    assert L not in land_off.lengths
+    assert L in land_on.lengths
+    assert float(curve_on[:, 1].max()) <= 0.3
+
+
+@pytest.mark.parametrize("migration_interval", [0, 2])
+def test_cmaes_islands(migration_interval: int, monkeypatch, L: int = 32):
+    """Islands run as separate CMA-ES instances; migration injects bests."""
+    import cma
+
+    from routetools.vectorfield import vectorfield_zero
+
+    injected = []
+    real_inject = cma.CMAEvolutionStrategy.inject
+
+    def spy(self, solutions, *args, **kwargs):
+        injected.append(len(solutions))
+        return real_inject(self, solutions, *args, **kwargs)
+
+    monkeypatch.setattr(cma.CMAEvolutionStrategy, "inject", spy)
+    curve, info = optimize(
+        vectorfield_zero,
+        src=jnp.array([0.0, 0.0]),
+        dst=jnp.array([6.0, 0.0]),
+        travel_stw=1,
+        L=L,
+        K=5,
+        popsize=8,
+        sigma0=1,
+        maxfevals=160,
+        seed=1,
+        verbose=False,
+        islands=3,
+        migration_interval=migration_interval,
+    )
+    assert curve.shape == (L, 2)
+    assert info["cost"] <= 6.5  # straight line costs 6
+    if migration_interval:
+        assert injected and set(injected) == {1}
+    else:
+        assert not injected
