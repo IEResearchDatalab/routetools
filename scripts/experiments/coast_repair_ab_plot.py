@@ -40,6 +40,8 @@ ARMS = {
     "K15_isl8_mig25": ("8 islands, migrate /25", "#ee7fac", "v"),
     "K15_ipop": ("K=15, IPOP restarts", "#6a4ce2", "P"),
     "K15_isl8_709": ("8 islands, 709 waypoints", "#008a17", "X"),
+    "out_709": ("K=10, 709 waypoints", "#257de0", "o"),
+    "out_K15_709": ("K=15, 709 waypoints", "#f47230", "^"),
 }
 
 
