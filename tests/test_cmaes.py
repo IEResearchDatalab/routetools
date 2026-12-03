@@ -343,3 +343,35 @@ def test_cmaes_snapshot_callback_receives_iteration_population():
     assert all(item["best_shape"] == (20, 2) for item in snapshots)
     assert all(isinstance(item["generation_best_index"], int) for item in snapshots)
     assert all(item["best_cost"] >= 0 for item in snapshots)
+
+
+def test_cmaes_route_repair_scores_and_returns_repaired_routes(L: int = 32):
+    """Every candidate passes through route_repair, as does the result."""
+    import numpy as np
+
+    from routetools.vectorfield import vectorfield_zero
+
+    seen = []
+
+    def clamp_y(curves: np.ndarray) -> np.ndarray:
+        seen.append(curves.shape)
+        out = np.array(curves, copy=True)
+        out[..., 1] = np.minimum(out[..., 1], 0.5)
+        return out
+
+    curve, _ = optimize(
+        vectorfield_zero,
+        src=jnp.array([0.0, 0.0]),
+        dst=jnp.array([6.0, 0.0]),
+        travel_stw=1,
+        L=L,
+        popsize=8,
+        sigma0=1,
+        maxfevals=80,
+        seed=1,
+        verbose=False,
+        route_repair=clamp_y,
+    )
+    assert any(s == (8, L, 2) for s in seen)  # population batches repaired
+    assert curve.shape == (L, 2)
+    assert float(curve[:, 1].max()) <= 0.5 + 1e-6  # returned route repaired

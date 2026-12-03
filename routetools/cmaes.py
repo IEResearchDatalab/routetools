@@ -32,6 +32,7 @@ import cma
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+import numpy as np
 import scipy
 import typer
 from jax import jit
@@ -46,6 +47,14 @@ from routetools.weather import wind_penalty_smooth as _wind_penalty_smooth
 
 type CmaesSnapshot = dict[str, Any]
 type CmaesSnapshotCallback = Callable[[CmaesSnapshot], None]
+type RouteRepair = Callable[[np.ndarray], np.ndarray]
+
+
+def _repair_curves(curve: jnp.ndarray, route_repair: RouteRepair | None) -> jnp.ndarray:
+    """Apply an optional route-repair operator to a curve or a batch."""
+    if route_repair is None:
+        return curve
+    return jnp.asarray(route_repair(np.asarray(curve)), dtype=curve.dtype)
 
 
 def _compute_l_eval(
@@ -548,6 +557,7 @@ def _cma_evolution_strategy(
     verbose: bool = True,
     bounds: list[list[float]] | None = None,
     snapshot_callback: CmaesSnapshotCallback | None = None,
+    route_repair: RouteRepair | None = None,
     **kwargs: dict[str, Any],
 ) -> cma.CMAEvolutionStrategy:
     curve: jnp.ndarray
@@ -600,6 +610,8 @@ def _cma_evolution_strategy(
             num_pieces=num_pieces,
             force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
         )
+        # Baldwinian repair: score the repaired route, keep X unchanged.
+        curve = _repair_curves(curve, route_repair)
 
         cost = _evaluate_curve_batch(
             curve=curve,
@@ -650,13 +662,16 @@ def _cma_evolution_strategy(
             es.disp()
 
         if snapshot_callback is not None:
-            best_curve = control_to_curve(
-                jnp.asarray(es.best.x),
-                src,
-                dst,
-                L=L,
-                num_pieces=num_pieces,
-                force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+            best_curve = _repair_curves(
+                control_to_curve(
+                    jnp.asarray(es.best.x),
+                    src,
+                    dst,
+                    L=L,
+                    num_pieces=num_pieces,
+                    force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+                ),
+                route_repair,
             )
             snapshot_callback(
                 {
@@ -730,6 +745,7 @@ def optimize(
     verbose: bool = True,
     bounds: list[list[float]] | None = None,
     snapshot_callback: CmaesSnapshotCallback | None = None,
+    route_repair: RouteRepair | None = None,
 ) -> tuple[jnp.ndarray, dict[str, Any]]:
     """
     Solve the vessel routing problem for a given vector field.
@@ -828,6 +844,12 @@ def optimize(
         Per-dimension ``[lower, upper]`` bounds for CMA-ES control-point
         parameters.  Each list has length ``2*(K-2)``.  ``None`` disables
         bounds (default).
+    route_repair : callable, optional
+        Maps a batch of routes ``(W, L, 2)`` (numpy) to repaired routes of
+        the same shape, e.g. :class:`routetools.coast_repair.CoastRepair`.
+        Candidates are scored on the repaired route while CMA-ES keeps the
+        unrepaired control points; the returned curve is repaired too.
+        Default is ``None`` (no repair).
     snapshot_callback : callable, optional
         Called after every CMA-ES iteration with the current population,
         per-candidate costs, the generation-best route, and the global-best
@@ -929,19 +951,23 @@ def optimize(
         verbose=verbose,
         bounds=bounds,
         snapshot_callback=snapshot_callback,
+        route_repair=route_repair,
     )
     time_end = time.time()
     if verbose:
         print("Optimization time:", time_end - time_start)
         print("Fuel cost:", es.best.f)
 
-    curve_best = control_to_curve(
-        jnp.asarray(es.best.x),
-        src,
-        dst,
-        L=L,  # output resolution (Δt₁)
-        num_pieces=num_pieces,
-        force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+    curve_best = _repair_curves(
+        control_to_curve(
+            jnp.asarray(es.best.x),
+            src,
+            dst,
+            L=L,  # output resolution (Δt₁)
+            num_pieces=num_pieces,
+            force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+        ),
+        route_repair,
     )
     cost_best: float = es.best.f
 
@@ -957,13 +983,16 @@ def optimize(
     if curve0 is not None:
         # Evaluate initial curve at L_eval resolution so the comparison
         # uses the same quadrature accuracy as the optimizer.
-        curve0_eval = control_to_curve(
-            x0,
-            src,
-            dst,
-            L=L_eval,
-            num_pieces=num_pieces,
-            force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+        curve0_eval = _repair_curves(
+            control_to_curve(
+                x0,
+                src,
+                dst,
+                L=L_eval,
+                num_pieces=num_pieces,
+                force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+            ),
+            route_repair,
         )
         cost_initial = _evaluate_curve_batch(
             curve=curve0_eval[jnp.newaxis, :, :],
@@ -1001,13 +1030,16 @@ def optimize(
             )
             # Then, take the initial curve as the best
             # Output at L resolution (Δt₁), not L_eval
-            curve_best = control_to_curve(
-                x0,
-                src,
-                dst,
-                L=L,
-                num_pieces=num_pieces,
-                force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+            curve_best = _repair_curves(
+                control_to_curve(
+                    x0,
+                    src,
+                    dst,
+                    L=L,
+                    num_pieces=num_pieces,
+                    force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+                ),
+                route_repair,
             )
             cost_best = cost_initial
 
