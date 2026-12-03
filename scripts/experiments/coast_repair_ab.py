@@ -114,6 +114,11 @@ def main() -> None:
         action="store_true",
         help="land raster marks only cells whose centre is on land",
     )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="keep results already in --out and skip those (departure, arm)",
+    )
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
@@ -131,6 +136,10 @@ def main() -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     rows, routes = [], {}
+    if args.resume and (out / "results.csv").exists():
+        rows = pd.read_csv(out / "results.csv").to_dict("records")
+        routes = dict(np.load(out / "routes.npz"))
+    done = {(r["departure"], r["arm"]) for r in rows}
     for month in (int(m) for m in args.months.split(",")):
         dep = datetime(2024, month, 1, 12)
         # Load only this voyage's time window (as the production runner does).
@@ -143,6 +152,8 @@ def main() -> None:
         epoch = load_dataset_epoch(wind_p, **win)
         off = (dep - epoch).total_seconds() / 3600.0
         for arm in args.arms.split(","):
+            if (dep.strftime("%Y-%m-%d"), arm) in done:
+                continue
             spec = dict(ARM_SPECS[arm])
             use_repair = spec.pop("repair", False)
             seed = month + 1000 * spec.pop("seed_offset", 0)
