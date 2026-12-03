@@ -180,6 +180,23 @@ def _apply_route_penalties(
     return cost
 
 
+def _output_land_penalty(
+    cost: jnp.ndarray,
+    curve: jnp.ndarray,
+    land: Land,
+    penalty: float,
+    land_margin: int,
+) -> jnp.ndarray:
+    """Land-penalize candidates whose output-resolution route crosses land.
+
+    This catches routes whose evaluation-resolution route does not.
+    """
+    if land_margin > 0 and curve.shape[1] > 2 * land_margin:
+        curve = curve[:, land_margin:-land_margin, :]
+    land_count = land.penalization(curve, penalty=1)
+    return jnp.where(land_count > 0, jnp.maximum(cost, penalty + land_count), cost)
+
+
 def _evaluate_curve_batch(
     *,
     curve: jnp.ndarray,
@@ -558,6 +575,7 @@ def _cma_evolution_strategy(
     bounds: list[list[float]] | None = None,
     snapshot_callback: CmaesSnapshotCallback | None = None,
     route_repair: RouteRepair | None = None,
+    check_output_land: bool = False,
     **kwargs: dict[str, Any],
 ) -> cma.CMAEvolutionStrategy:
     curve: jnp.ndarray
@@ -639,6 +657,21 @@ def _cma_evolution_strategy(
             wave_penalty_weight=wave_penalty_weight,
             distance_penalty_weight=distance_penalty_weight,
         )
+        if check_output_land and land is not None and penalty > 0 and L_eval != L:
+            # The returned route has only L waypoints; its straight segments
+            # can cut corners the L_eval route goes round.
+            curve_out = _repair_curves(
+                control_to_curve(
+                    jnp.array(X),
+                    src,
+                    dst,
+                    L=L,
+                    num_pieces=num_pieces,
+                    force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+                ),
+                route_repair,
+            )
+            cost = _output_land_penalty(cost, curve_out, land, penalty, land_margin)
 
         # Replace the worst solutions with the best found so far
         if keep_top > 0 and es.countiter > 1:
@@ -747,6 +780,7 @@ def optimize(
     snapshot_callback: CmaesSnapshotCallback | None = None,
     route_repair: RouteRepair | None = None,
     lat_sigma_scale: float = 1.0,
+    check_output_land: bool = False,
 ) -> tuple[jnp.ndarray, dict[str, Any]]:
     """
     Solve the vessel routing problem for a given vector field.
@@ -845,6 +879,10 @@ def optimize(
         Per-dimension ``[lower, upper]`` bounds for CMA-ES control-point
         parameters.  Each list has length ``2*(K-2)``.  ``None`` disables
         bounds (default).
+    check_output_land : bool, optional
+        Also apply the land penalty to each candidate's route at the output
+        resolution ``L`` (when it differs from the evaluation resolution), so
+        the returned route cannot cut a corner across land.  Default False.
     lat_sigma_scale : float, optional
         Multiplier on the initial sampling step of the latitude coordinate
         of every control point (longitude keeps ``sigma0``), via pycma's
@@ -957,6 +995,7 @@ def optimize(
         bounds=bounds,
         snapshot_callback=snapshot_callback,
         route_repair=route_repair,
+        check_output_land=check_output_land,
         **(
             {"CMA_stds": [1.0, float(lat_sigma_scale)] * (len(x0) // 2)}
             if lat_sigma_scale != 1.0

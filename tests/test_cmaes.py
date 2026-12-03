@@ -411,3 +411,47 @@ def test_cmaes_lat_sigma_scale_widens_latitude_sampling(L: int = 32):
     base, wide = first_population_spread(1.0), first_population_spread(3.0)
     assert wide[1] / base[1] == pytest.approx(3.0, rel=0.2)  # latitude x3
     assert wide[0] / base[0] == pytest.approx(1.0, rel=0.2)  # longitude same
+
+
+def test_cmaes_check_output_land_penalizes_output_resolution(L: int = 16):
+    """With check_output_land, routes are land-checked at L, not only L_eval."""
+    from routetools.vectorfield import vectorfield_zero
+
+    class RecordingLand:
+        """Land stand-in: 'land' is y > 0.3, checked only at length L."""
+
+        def __init__(self):
+            self.lengths = set()
+
+        def penalization(self, curve, penalty):
+            self.lengths.add(curve.shape[1])
+            if curve.shape[1] != L:
+                return jnp.zeros(curve.shape[0])
+            return jnp.sum(curve[..., 1] > 0.3, axis=1) * penalty
+
+    def run(check: bool):
+        land = RecordingLand()
+        curve, _ = optimize(
+            vectorfield_zero,
+            src=jnp.array([0.0, 0.0]),
+            dst=jnp.array([6.0, 0.0]),
+            travel_time=6.0,
+            dt_eval_minutes=6.0,  # L_eval = 61 != L
+            L=L,
+            K=5,
+            popsize=10,
+            sigma0=2,
+            maxfevals=300,
+            seed=2,
+            verbose=False,
+            land=land,
+            penalty=1e6,
+            check_output_land=check,
+        )
+        return land, curve
+
+    land_off, _ = run(False)
+    land_on, curve_on = run(True)
+    assert L not in land_off.lengths
+    assert L in land_on.lengths
+    assert float(curve_on[:, 1].max()) <= 0.3
