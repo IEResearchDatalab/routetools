@@ -361,3 +361,116 @@ def test_latitude_that_drifts_slowly_is_rejected(tmp_path):
     _wind_on_latitudes(path, 40.0 + np.concatenate([[0.0], np.cumsum(steps)]))
     with pytest.raises(ValueError, match="latitude axis is not uniform: it drifts"):
         load_era5_windfield(path)
+
+
+# Forecast files change step with lead time: for example 3-hourly up to day 6,
+# then 6-hourly.  The loader must accept a step that grows, map time through the
+# timestamps, and still refuse the gaps the uniform check used to catch.
+
+VARIABLE_STEP = pytest.mark.xfail(
+    strict=True, reason="the time axis must be uniform; a growing step is refused"
+)
+
+
+def _hours(*runs: tuple[float, float, float]) -> np.ndarray:
+    """Concatenate ``(start, stop, step)`` runs of hours since EPOCH."""
+    return np.unique(
+        np.concatenate([np.arange(a, b + step / 2, step) for a, b, step in runs])
+    )
+
+
+def _at_hours(hours: np.ndarray) -> np.ndarray:
+    return EPOCH + (np.asarray(hours) * 60).astype(int) * np.timedelta64(1, "m")
+
+
+FORECAST_AXES = {
+    # The three valid times of a forecast test elsewhere in the suite.
+    "0-3-9": (_hours((0, 3, 3), (3, 9, 6)), [1.5, 6.0, 7.5]),
+    # 15 days: 3-hourly up to day 6, then 6-hourly.
+    "3h-6h": (_hours((0, 144, 3), (144, 360, 6)), [1.0, 100.5, 145.5, 150.0, 357.0]),
+    # Hourly, then 3-hourly, then 6-hourly.
+    "1h-3h-6h": (
+        _hours((0, 90, 1), (90, 144, 3), (144, 240, 6)),
+        [0.5, 89.5, 91.0, 100.0, 143.0, 147.0, 239.0],
+    ),
+}
+
+
+@VARIABLE_STEP
+@pytest.mark.parametrize("axis", FORECAST_AXES, ids=list(FORECAST_AXES))
+def test_wind_on_a_growing_step_is_interpolated_in_time(tmp_path, axis):
+    hours, queries = FORECAST_AXES[axis]
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(hours))
+    windfield = load_era5_windfield(path)
+    t = jnp.asarray(queries)
+    u10, _ = windfield(jnp.full(t.shape, -50.0), jnp.full(t.shape, 40.0), t)
+    # u10 holds the hour of each sample, so linear interpolation in time
+    # returns the query time itself.
+    np.testing.assert_allclose(np.asarray(u10), queries, atol=1e-3)
+
+
+@VARIABLE_STEP
+def test_waves_on_a_growing_step_are_interpolated_in_time(tmp_path):
+    hours, queries = FORECAST_AXES["3h-6h"]
+    hs = np.broadcast_to(hours[:, None, None], (len(hours), 2, 2)).astype(np.float32)
+    path = tmp_path / "waves.nc"
+    _write(path, _at_hours(hours), LONS, {"swh": hs, "mwd": np.full_like(hs, 90.0)})
+    wavefield = load_era5_wavefield(path)
+    t = jnp.asarray(queries)
+    hs_got, mwd = wavefield(jnp.full(t.shape, -50.0), jnp.full(t.shape, 40.0), t)
+    np.testing.assert_allclose(np.asarray(hs_got), queries, atol=1e-3)
+    np.testing.assert_allclose(np.asarray(mwd), 90.0, atol=1e-3)
+
+
+@VARIABLE_STEP
+def test_departure_time_inside_the_coarser_steps(tmp_path):
+    hours, _ = FORECAST_AXES["3h-6h"]
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(hours))
+    windfield = load_era5_windfield(path, departure_time="2025-01-04T04")  # +100 h
+    t = jnp.array([0.0, 47.0, 50.0, 250.0])
+    u10, _ = windfield(jnp.full(4, -50.0), jnp.full(4, 40.0), t)
+    np.testing.assert_allclose(np.asarray(u10), np.asarray(t) + 100.0, atol=1e-3)
+
+
+@VARIABLE_STEP
+def test_cubic_order_on_a_growing_step_hits_the_samples(tmp_path):
+    hours, _ = FORECAST_AXES["3h-6h"]
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(hours))
+    windfield = load_era5_windfield(path, order=3)
+    # At the samples and away from the change of step, a cubic spline through
+    # linear data is the line itself.
+    t = jnp.array([60.0, 61.5, 150.0, 156.0, 240.0, 243.0, 300.0])
+    u10, _ = windfield(jnp.full(t.shape, -50.0), jnp.full(t.shape, 40.0), t)
+    np.testing.assert_allclose(np.asarray(u10), np.asarray(t), atol=1e-2)
+
+
+@pytest.mark.parametrize(
+    "hours",
+    [
+        # 3-hourly, a day missing, then 3-hourly again.
+        _hours((0, 48, 3), (72, 96, 3)),
+        # A finer step after a coarser one.
+        _hours((0, 12, 6), (12, 18, 3)),
+    ],
+    ids=["3h-gap-3h", "6h-then-3h"],
+)
+def test_a_shorter_step_after_a_longer_one_is_rejected(tmp_path, hours):
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(hours))
+    with pytest.raises(ValueError, match="ERA5 time axis"):
+        load_era5_windfield(path)
+
+
+@pytest.mark.xfail(strict=True, reason="a NaT time passes the uniform check")
+@pytest.mark.parametrize("where", [0, 3, 5])
+def test_missing_timestamps_are_rejected(tmp_path, where):
+    path = tmp_path / "wind.nc"
+    times = _hourly("2024-12-31T00", 6).astype("datetime64[ns]")
+    times[where] = np.datetime64("NaT")
+    u10 = np.zeros((6, 2, 2), np.float32)
+    _write(path, times, LONS, {"u10": u10, "v10": u10})
+    with pytest.raises(ValueError, match="time axis has missing timestamps"):
+        load_era5_windfield(path)
