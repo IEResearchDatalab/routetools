@@ -94,10 +94,10 @@ def unwrap_curve_longitudes[C: (np.ndarray, jnp.ndarray)](curve: C) -> C:
         return curve
     unwrapped = np.unwrap(lon, period=360.0)
     shift = 360.0 * np.floor((float(lon[0]) + 180.0) / 360.0)
-    # Moving by a multiple of 360 degrees is exact in float64, and in float32
-    # wherever a longitude gets no larger in magnitude (all SWOPP3 tracks);
-    # elsewhere float32 rounds it to the nearest float (by at most 1.5e-5
-    # degrees below 512).
+    # Moving by a multiple of 360 degrees is exact wherever a longitude gets
+    # no larger in magnitude (all SWOPP3 tracks); elsewhere it rounds to the
+    # nearest float (in float32 by up to 2**-16, about 1.5e-5 degrees, below
+    # 512).  In float32, np.unwrap can round in the same way.
     unwrapped = (unwrapped - shift).astype(lon.dtype)
     if np.array_equal(unwrapped, lon):
         return curve
