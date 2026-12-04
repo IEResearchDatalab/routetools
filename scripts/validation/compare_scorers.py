@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import shutil
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -29,18 +31,39 @@ DATA_DIR = BASE_DIR / "data" / "era5"
 CODABENCH_REF = BASE_DIR / "codabench" / "reference_data"
 TRACKS_DIR = BASE_DIR / "output" / "swopp3_0125_rust" / "tracks"
 
-# Import RISE constants and helpers from the scoring program
+# Import RISE constants and helpers from the scoring program.  scoring.py runs
+# its CodaBench entry point on import (it reads sys.argv and creates the output
+# directory), so give it a throwaway directory and restore sys.argv afterwards.
 sys.path.insert(0, str(SCORING_PROGRAM_DIR))
-from scoring import (  # noqa: E402
-    CASE_DEFS,
-    _forward_bearing_deg,
-    _haversine_m,
-    _interp_era5,
-    _load_era5_grid,
-    _rise_power,
-)
+_argv = sys.argv
+_scratch = tempfile.mkdtemp(prefix="compare_scorers_")
+sys.argv = [_argv[0], _scratch, _scratch]
+try:
+    from scoring import (  # noqa: E402
+        CASE_DEFS,
+        _forward_bearing_deg,
+        _haversine_m,
+        _interp_era5,
+        _interp_era5_angle,
+        _load_era5_grid,
+        _rise_power,
+    )
+finally:
+    sys.argv = _argv
+    shutil.rmtree(_scratch, ignore_errors=True)
 
 DTFMT = "%Y-%m-%d %H:%M:%S"
+
+
+def _angle_diff(a, b):
+    """Angular difference a - b in degrees, wrapped to [-180, 180)."""
+    d = np.asarray(a, dtype=np.float64) - np.asarray(b, dtype=np.float64)
+    return (d + 180.0) % 360.0 - 180.0
+
+
+def _circular_rms(a, b) -> float:
+    """RMS of the angular difference in degrees."""
+    return float(np.sqrt(np.mean(_angle_diff(a, b) ** 2)))
 
 
 def load_track(case_id: str, dep_date: str) -> list[tuple[datetime, float, float]]:
@@ -213,9 +236,8 @@ def main():
     u10_np = _interp_era5(wind_grid, "u10", mid_lat_np, mid_lon_np, seg_times_np)
     v10_np = _interp_era5(wind_grid, "v10", mid_lat_np, mid_lon_np, seg_times_np)
     swh_np = _interp_era5(wave_grid, "swh", mid_lat_np, mid_lon_np, seg_times_np)
-    mwd_np = _interp_era5(wave_grid, "mwd", mid_lat_np, mid_lon_np, seg_times_np)
+    mwd_np = _interp_era5_angle(wave_grid, "mwd", mid_lat_np, mid_lon_np, seg_times_np)
     np.nan_to_num(swh_np, copy=False, nan=0.0)
-    np.nan_to_num(mwd_np, copy=False, nan=0.0)
 
     dist_np = _haversine_m(lats[:-1], lons[:-1], lats[1:], lons[1:])
     v_mps_np = dist_np / (dt_h * 3600.0)
@@ -256,6 +278,10 @@ def main():
             return 0.0
         return 100 * abs(a - b) / abs(a)
 
+    def ddeg(a, b):
+        """Absolute angular difference in degrees."""
+        return abs(float(_angle_diff(a, b)))
+
     print(
         f"\n{'seg':>4} | {'u10_jax':>10} {'u10_np':>10} {'err%':>6} | "
         f"{'v10_jax':>10} {'v10_np':>10} {'err%':>6}"
@@ -270,21 +296,21 @@ def main():
         )
 
     print(
-        f"\n{'seg':>4} | {'bear_jax':>10} {'bear_np':>10} {'err%':>6} | "
+        f"\n{'seg':>4} | {'bear_jax':>10} {'bear_np':>10} {'d_deg':>6} | "
         f"{'dist_jax':>12} {'dist_np':>12} {'err%':>6}"
     )
     print("-" * 80)
     for i in segments_to_show:
         print(
             f"{i:4d} | {float(bearing_jax[i]):10.4f} {float(bearing_np[i]):10.4f} "
-            f"{pct(float(bearing_jax[i]), float(bearing_np[i])):6.2f} | "
+            f"{ddeg(float(bearing_jax[i]), float(bearing_np[i])):6.2f} | "
             f"{float(dist_jax[i]):12.2f} {float(dist_np[i]):12.2f} "
             f"{pct(float(dist_jax[i]), float(dist_np[i])):6.2f}"
         )
 
     print(
         f"\n{'seg':>4} | {'tws_jax':>10} {'tws_np':>10} {'err%':>6} | "
-        f"{'twa_jax':>10} {'twa_np':>10} {'err%':>6}"
+        f"{'twa_jax':>10} {'twa_np':>10} {'d_deg':>6}"
     )
     print("-" * 80)
     for i in segments_to_show:
@@ -292,12 +318,12 @@ def main():
             f"{i:4d} | {float(tws_jax[i]):10.4f} {float(tws_np[i]):10.4f} "
             f"{pct(float(tws_jax[i]), float(tws_np[i])):6.2f} | "
             f"{float(twa_jax[i]):10.4f} {float(twa_np[i]):10.4f} "
-            f"{pct(float(twa_jax[i]), float(twa_np[i])):6.2f}"
+            f"{ddeg(float(twa_jax[i]), float(twa_np[i])):6.2f}"
         )
 
     print(
         f"\n{'seg':>4} | {'hs_jax':>10} {'hs_np':>10} {'err%':>6} | "
-        f"{'mwa_jax':>10} {'mwa_np':>10} {'err%':>6}"
+        f"{'mwa_jax':>10} {'mwa_np':>10} {'d_deg':>6}"
     )
     print("-" * 80)
     for i in segments_to_show:
@@ -305,7 +331,7 @@ def main():
             f"{i:4d} | {float(hs_jax[i]):10.4f} {float(swh_np[i]):10.4f} "
             f"{pct(float(hs_jax[i]), float(swh_np[i])):6.2f} | "
             f"{float(mwa_jax[i]):10.4f} {float(mwa_np[i]):10.4f} "
-            f"{pct(float(mwa_jax[i]), float(mwa_np[i])):6.2f}"
+            f"{ddeg(float(mwa_jax[i]), float(mwa_np[i])):6.2f}"
         )
 
     print(
@@ -326,15 +352,13 @@ def main():
     print(f"  u10:     {np.sqrt(np.mean((np.array(u10_jax) - u10_np) ** 2)):.6f}")
     print(f"  v10:     {np.sqrt(np.mean((np.array(v10_jax) - v10_np) ** 2)):.6f}")
     print(f"  swh:     {np.sqrt(np.mean((np.array(hs_jax) - swh_np) ** 2)):.6f}")
-    print(f"  mwd:     {np.sqrt(np.mean((np.array(mwd_jax) - mwd_np) ** 2)):.6f}")
-    print(
-        f"  bearing: {np.sqrt(np.mean((np.array(bearing_jax) - bearing_np) ** 2)):.6f}"
-    )
+    print(f"  mwd:     {_circular_rms(mwd_jax, mwd_np):.6f}")
+    print(f"  bearing: {_circular_rms(bearing_jax, bearing_np):.6f}")
     print(f"  dist:    {np.sqrt(np.mean((np.array(dist_jax) - dist_np) ** 2)):.6f}")
     print(f"  v_mps:   {np.sqrt(np.mean((np.array(v_mps_jax) - v_mps_np) ** 2)):.6f}")
     print(f"  tws:     {np.sqrt(np.mean((np.array(tws_jax) - tws_np) ** 2)):.6f}")
-    print(f"  twa:     {np.sqrt(np.mean((np.array(twa_jax) - twa_np) ** 2)):.6f}")
-    print(f"  mwa:     {np.sqrt(np.mean((np.array(mwa_jax) - mwa_np) ** 2)):.6f}")
+    print(f"  twa:     {_circular_rms(twa_jax, twa_np):.6f}")
+    print(f"  mwa:     {_circular_rms(mwa_jax, mwa_np):.6f}")
     print(f"  power:   {np.sqrt(np.mean((np.array(power_jax) - power_np) ** 2)):.6f}")
 
 

@@ -99,13 +99,18 @@ Install package and pinned dependencies with the [`uv`](https://docs.astral.sh/u
 4. (Optional) Install the SWOPP3 performance model:
 
    ```{bash}
-   uv sync --extra swopp3 --find-links release_package/wheels
+   uv sync --extra swopp3
    ```
 
-   If the pre-built wheels are available locally in `release_package/wheels/`,
-   `uv` will resolve `swopp3-performance-model` from that directory. Wheels are
-   available for Python 3.10 – 3.13 on Linux (manylinux) and Windows
-   (win_amd64).
+   This installs `swopp3-performance-model` 1.1.0 from RISE Maritime's public
+   release, which `tests/test_parametric_model.py` uses as the reference for
+   `routetools.performance`. The release has wheels for Linux x86_64 (glibc)
+   and Windows x64 only: on macOS and ARM machines the extra installs nothing
+   and those tests are skipped, and on musl Linux (e.g. Alpine) it cannot be
+   installed.
+
+   `uv sync` keeps only the extras it is given, so list every extra you use,
+   for instance `uv sync --extra h3 --extra swopp3`.
 
 5. Run any command or Python script with `uv run`, for instance:
 
@@ -125,6 +130,12 @@ Install a specific version of the package with `pip` or `uv pip`:
 
 ```{bash}
 pip install git+https://github.com/IEResearchDatalab/routetools.git
+```
+
+The circumnavigation and H3 polygon utilities need the optional `h3` extra:
+
+```{bash}
+pip install "routetools[h3] @ git+https://github.com/IEResearchDatalab/routetools.git"
 ```
 
 ### Legacy current-field benchmark data
