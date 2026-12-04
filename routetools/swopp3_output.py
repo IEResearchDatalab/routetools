@@ -20,7 +20,6 @@ Naming convention::
 from __future__ import annotations
 
 import csv
-import math
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -332,15 +331,15 @@ def write_file_b(
     Notes
     -----
     Every track is written in the form of the runner's routes: longitudes
-    continuous across the antimeridian (see
-    :func:`routetools._cost.haversine.unwrap_curve_longitudes`), the first
-    one in ``[-180, 180)``.  Atlantic tracks then lie in ``[-180, 0]`` and
-    Pacific ones run from about 140 to 240, the ranges of the ERA5 files, so
-    an evaluator that compares longitudes with its grid (the Codabench
-    scorer) reads every File B the same way.  The runner's routes are
-    already in this form and are written unchanged; a track read in another
-    form (``[-180, 180]`` across the antimeridian, or ``[0, 360)`` in the
-    Atlantic) is moved by multiples of 360 degrees.
+    continuous across the antimeridian, the first one in ``[-180, 180)``
+    (see :func:`routetools._cost.haversine.unwrap_curve_longitudes`).
+    Atlantic tracks then lie in ``[-180, 0]`` and Pacific ones run from
+    about 140 to 240, the longitude forms of the ERA5 files (Atlantic -80
+    to 10, Pacific 120 to 240), so an evaluator that compares longitudes
+    with its grid (the Codabench scorer) reads every File B the same way.
+    The runner's routes are already in this form and are written unchanged;
+    a track in another form (``[-180, 180]`` across the antimeridian, or
+    ``[0, 360)`` in the Atlantic) is moved by multiples of 360 degrees.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -349,12 +348,6 @@ def write_file_b(
         raise ValueError(f"Expected {L} times, got {len(times)}")
 
     curve = unwrap_curve_longitudes(curve)
-    first_lon = float(curve[0, 0]) if L else 0.0
-    shift = (
-        360.0 * math.floor((first_lon + 180.0) / 360.0)
-        if math.isfinite(first_lon)
-        else 0.0
-    )
 
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=_FILE_B_COLUMNS)
@@ -364,7 +357,7 @@ def write_file_b(
                 {
                     "time_utc": times[i].strftime(_DTFMT),
                     "lat_deg": f"{float(curve[i, 1]):.6f}",
-                    "lon_deg": f"{float(curve[i, 0]) - shift:.6f}",
+                    "lon_deg": f"{float(curve[i, 0]):.6f}",
                 }
             )
     return path

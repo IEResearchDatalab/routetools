@@ -72,12 +72,6 @@ def test_dtype_is_kept():
     assert unwrap_curve_longitudes(curve).dtype == jnp.float32
 
 
-FIRST_IN_RANGE = pytest.mark.xfail(
-    strict=True, reason="the first waypoint keeps its longitude"
-)
-
-
-@FIRST_IN_RANGE
 @pytest.mark.parametrize(
     ("lon", "want"),
     [

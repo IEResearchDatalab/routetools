@@ -244,9 +244,9 @@ def _read_track_curve(track_path: Path) -> jnp.ndarray:
             if lat_val is not None and lon_val is not None:
                 lats.append(float(lat_val))
                 lons.append(float(lon_val))
-    # Scored tracks come with longitudes in [-180, 180]: make them continuous
-    # across the antimeridian, keeping the first waypoint (the departure
-    # port) where it is, as routetools' own tracks are.
+    # Scored tracks come with longitudes in [-180, 180] or [0, 360): make them
+    # continuous across the antimeridian, starting in [-180, 180), as
+    # routetools' own tracks and the land masks are.
     return unwrap_curve_longitudes(
         jnp.stack(
             [

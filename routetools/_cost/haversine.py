@@ -54,9 +54,12 @@ def unwrap_curve_longitudes[C: (np.ndarray, jnp.ndarray)](curve: C) -> C:
 
     Tracks written in ``[-180, 180]`` jump by about 360 degrees where they
     cross the antimeridian.  Each such jump is removed by adding a multiple
-    of 360 degrees to the rest of the track, so the first waypoint keeps its
-    longitude.  A track with no step larger than 180 degrees is returned
-    unchanged, as are tracks with non-finite longitudes.
+    of 360 degrees to the rest of the track.  The whole track is then moved
+    by a multiple of 360 degrees so that its first waypoint lies in
+    ``[-180, 180)``: the form of the runner's routes (Atlantic in
+    ``[-180, 0]``, Pacific from 140 to 239) and of the land masks.  A track
+    already in that form is returned unchanged (the same object), as are
+    tracks with non-finite longitudes.
 
     Every JAX cost function (``cost_function``, ``cost_function_rise``
     and the weather penalties) samples the vector, wind or wave field at the
@@ -87,9 +90,12 @@ def unwrap_curve_longitudes[C: (np.ndarray, jnp.ndarray)](curve: C) -> C:
             "unwrap a batch one route at a time"
         )
     lon = np.asarray(curve[:, 0])
-    if lon.size < 2 or not np.all(np.isfinite(lon)):
+    if lon.size == 0 or not np.all(np.isfinite(lon)):
         return curve
-    unwrapped = np.unwrap(lon, period=360.0).astype(lon.dtype)
+    unwrapped = np.unwrap(lon, period=360.0)
+    shift = 360.0 * np.floor((float(lon[0]) + 180.0) / 360.0)
+    # Exact: moving by 360 degrees keeps every digit of these magnitudes.
+    unwrapped = (unwrapped - shift).astype(lon.dtype)
     if np.array_equal(unwrapped, lon):
         return curve
     if isinstance(curve, np.ndarray):

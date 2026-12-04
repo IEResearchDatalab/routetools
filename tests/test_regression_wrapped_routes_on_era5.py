@@ -372,19 +372,14 @@ def test_scorer_gets_the_weather_of_every_file_b(tmp_path, monkeypatch, corridor
         assert other[1:] == (wind_violations, wave_violations)
 
 
-FAR_EDGE = pytest.mark.xfail(
-    strict=True, reason="a point outside the grid in the other form gets the far edge"
-)
-
-
 @pytest.mark.parametrize(
     ("corridor", "grid", "lon", "edge"),
     [
-        pytest.param("pacific", "0-360", -99.0, 260.0, marks=FAR_EDGE),
+        pytest.param("pacific", "0-360", -99.0, 260.0),
         pytest.param("pacific", "0-360", 119.0, 120.0),
-        pytest.param("atlantic", "-180-180", 269.0, -90.0, marks=FAR_EDGE),
+        pytest.param("atlantic", "-180-180", 269.0, -90.0),
         pytest.param("atlantic", "-180-180", 1.0, 0.0),
-        pytest.param("atlantic", "0-360", 1.0, 360.0, marks=FAR_EDGE),
+        pytest.param("atlantic", "0-360", 1.0, 360.0),
         pytest.param("atlantic", "0-360", -91.0, 270.0),
     ],
 )

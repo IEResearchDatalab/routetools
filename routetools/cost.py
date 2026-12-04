@@ -101,7 +101,7 @@ def evaluate_route_energy(
     Notes
     -----
     A track written in ``[-180, 180]`` is first made continuous across the
-    antimeridian, keeping its first waypoint (see
+    antimeridian, with its first waypoint in ``[-180, 180)`` (see
     :func:`routetools._cost.haversine.unwrap_curve_longitudes`).  The field
     closures may therefore receive longitudes beyond 180 or below -180; the
     ERA5 closures map them onto their grid.

@@ -50,7 +50,6 @@ def test_wrapped_track_is_read_continuous(tmp_path, monkeypatch, script, columns
 ATLANTIC_0_360 = [(356.0, 43.6), (330.0, 46.0), (291.0, 40.6)]
 
 
-@pytest.mark.xfail(strict=True, reason="the first waypoint keeps its longitude")
 @pytest.mark.parametrize(
     "script", ["swopp3_apply_fms", "swopp3_apply_fms_to_scored_submissions"]
 )
