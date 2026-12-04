@@ -70,3 +70,30 @@ def test_jax_float64_is_kept():
 def test_dtype_is_kept():
     curve = jnp.array([[179.0, 0.0], [-179.0, 0.0]], jnp.float32)
     assert unwrap_curve_longitudes(curve).dtype == jnp.float32
+
+
+FIRST_IN_RANGE = pytest.mark.xfail(
+    strict=True, reason="the first waypoint keeps its longitude"
+)
+
+
+@FIRST_IN_RANGE
+@pytest.mark.parametrize(
+    ("lon", "want"),
+    [
+        ([356.0, 330.0, 291.0], [-4.0, -30.0, -69.0]),  # Atlantic in [0, 360)
+        ([180.0, 170.0], [-180.0, -190.0]),
+        ([-200.0, -190.0], [160.0, 170.0]),
+        ([500.0, 179.5, -179.5], [140.0, 179.5, 180.5]),
+    ],
+)
+def test_track_is_moved_to_start_in_minus_180_to_180(lon, want):
+    curve = jnp.array([[x, 40.0] for x in lon], jnp.float32)
+    got = np.asarray(unwrap_curve_longitudes(curve))
+    np.testing.assert_allclose(got[:, 0], want)
+
+
+def test_non_finite_track_is_not_moved():
+    curve = jnp.array([[356.0, 40.0], [jnp.nan, 41.0], [291.0, 42.0]])
+    got = unwrap_curve_longitudes(curve)
+    np.testing.assert_array_equal(np.asarray(got), np.asarray(curve))

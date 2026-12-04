@@ -45,3 +45,20 @@ def test_wrapped_track_is_read_continuous(tmp_path, monkeypatch, script, columns
     curve = np.asarray(reader(_write(tmp_path / "track.csv", columns, WRAPPED)))
     np.testing.assert_allclose(curve[:, 0], [140.0, 179.5, 180.5, 239.0])
     np.testing.assert_allclose(curve[:, 1], [35.0, 45.0, 45.0, 34.0])
+
+
+ATLANTIC_0_360 = [(356.0, 43.6), (330.0, 46.0), (291.0, 40.6)]
+
+
+@pytest.mark.xfail(strict=True, reason="the first waypoint keeps its longitude")
+@pytest.mark.parametrize(
+    "script", ["swopp3_apply_fms", "swopp3_apply_fms_to_scored_submissions"]
+)
+def test_atlantic_track_in_0_360_is_read_in_minus_180_to_180(
+    tmp_path, monkeypatch, script
+):
+    """The land masks and the runner's routes are in [-180, 180] there."""
+    reader = _load(script, monkeypatch)._read_track_curve
+    path = _write(tmp_path / "track.csv", ["lat_deg", "lon_deg"], ATLANTIC_0_360)
+    curve = np.asarray(reader(path))
+    np.testing.assert_allclose(curve[:, 0], [-4.0, -30.0, -69.0])

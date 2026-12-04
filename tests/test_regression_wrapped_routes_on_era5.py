@@ -1,11 +1,12 @@
 """Routes in either longitude form must get the same, right ERA5 weather.
 
-ERA5 files come with longitudes in [-180, 180] (CDS) or [0, 360] (GCS, and
-the Pacific files, which cross the antimeridian). Routes come in either form
-too: the runner writes continuous longitudes (a Pacific route runs from 140
-to 239), other teams write [-180, 180] (the same route jumps from 180 to
--180). When the route and the grid disagree, a weather lookup falls outside
-the grid and returns the edge of the data, or zeros.
+ERA5 files come with longitudes in [-180, 180] (the Atlantic files: CDS
+writes them so, and the GCS download relabels them) or [0, 360] (the Pacific
+files, which cross the antimeridian). Routes come in either form too: the
+runner writes continuous longitudes (a Pacific route runs from 140 to 239),
+other teams write [-180, 180] (the same route jumps from 180 to -180). When
+the route and the grid disagree, a weather lookup falls outside the grid and
+returns the edge of the data, or zeros.
 
 These tests write small ERA5 files whose wind and waves are linear in
 longitude and latitude, so the expected weather at any point is known, and
@@ -44,7 +45,8 @@ LATS = np.arange(10.0, 60.01, 2.0)
 TIMES = EPOCH + np.arange(0, 30 * 24 + 1, 6) * np.timedelta64(1, "h")
 
 # Grids by corridor and longitude form. The Pacific corridor crosses the
-# antimeridian, so its grid can only increase in [0, 360].
+# antimeridian, so its grid can only increase in [0, 360]. No downloader
+# writes an Atlantic grid in [0, 360]; it is here in case one is.
 GRIDS = {
     ("pacific", "0-360"): np.arange(120.0, 260.01, 2.0),
     ("atlantic", "-180-180"): np.arange(-90.0, 0.01, 2.0),
@@ -206,7 +208,7 @@ def test_runner_route_and_its_file_b_get_the_weather(tmp_path, corridor):
     assert result.max_tws_mps == pytest.approx(want_tws, rel=1e-5)
     assert result.max_hs_m == pytest.approx(want_hs, rel=1e-5)
 
-    # The route is written in the grid's own form: every waypoint is inside it.
+    # The runner's route is in the grid's own form: every waypoint is inside it.
     lons = GRIDS[(corridor, grid)]
     assert lons[0] <= float(jnp.min(result.curve[:, 0]))
     assert float(jnp.max(result.curve[:, 0])) <= lons[-1]
@@ -245,12 +247,15 @@ def test_optimised_route_gets_the_weather(tmp_path):
         popsize=4,
         maxfevals=16,
         fms_maxfevals=5,
-        seed=0,
+        seed=1,  # pycma reads 0 as "seed from the clock"
         verbosity=0,
     )
-    lons = GRIDS[("pacific", "0-360")]
-    assert lons[0] <= float(jnp.min(result.curve[:, 0]))
-    assert float(jnp.max(result.curve[:, 0])) <= lons[-1]
+    # In the longitude range of the Pacific ERA5 files (120 to 240 E), and
+    # inside the test grid's latitudes.
+    assert float(jnp.min(result.curve[:, 0])) >= 120.0
+    assert float(jnp.max(result.curve[:, 0])) <= 240.0
+    assert LATS[0] <= float(jnp.min(result.curve[:, 1]))
+    assert float(jnp.max(result.curve[:, 1])) <= LATS[-1]
     want_tws, want_hs = _expected_maxima("pacific", result.curve)
     assert result.max_tws_mps == pytest.approx(want_tws, rel=1e-5)
     assert result.max_hs_m == pytest.approx(want_hs, rel=1e-5)
@@ -355,8 +360,41 @@ def test_scorer_gets_the_weather_of_every_file_b(tmp_path, monkeypatch, corridor
         assert errors == []
         results.append(score(case_id, _waypoints(path), departure))
     (energy, wind_violations, wave_violations), *others = results
-    # Wind above 20 m/s at the eastern end: zeros or edge values would miss it.
-    assert wind_violations > 0
+    # The scorer counts the wind above 20 m/s at every point of the track
+    # resampled every EVAL_DT_MINUTES: count them from the known field.
+    points = scoring._resample_waypoints(_waypoints(reference), scoring.EVAL_DT_MINUTES)
+    lat = np.array([p[1] for p in points])
+    lon = np.array([p[2] for p in points])
+    u10, v10, _, _ = _weather(corridor, lon, lat)
+    assert wind_violations == int(np.sum(np.hypot(u10, v10) > 20.0)) > 0
     for other in others:
         assert other[0] == pytest.approx(energy, rel=1e-6)
         assert other[1:] == (wind_violations, wave_violations)
+
+
+FAR_EDGE = pytest.mark.xfail(
+    strict=True, reason="a point outside the grid in the other form gets the far edge"
+)
+
+
+@pytest.mark.parametrize(
+    ("corridor", "grid", "lon", "edge"),
+    [
+        pytest.param("pacific", "0-360", -99.0, 260.0, marks=FAR_EDGE),
+        pytest.param("pacific", "0-360", 119.0, 120.0),
+        pytest.param("atlantic", "-180-180", 269.0, -90.0, marks=FAR_EDGE),
+        pytest.param("atlantic", "-180-180", 1.0, 0.0),
+        pytest.param("atlantic", "0-360", 1.0, 360.0, marks=FAR_EDGE),
+        pytest.param("atlantic", "0-360", -91.0, 270.0),
+    ],
+)
+def test_points_just_outside_the_grid_get_the_nearest_edge(
+    tmp_path, corridor, grid, lon, edge
+):
+    windfield, wavefield = _fields(tmp_path, corridor, grid)
+    lons, lats = jnp.array([lon]), jnp.array([40.0])
+    u10, _, swh, _ = _weather(corridor, np.array([edge]), np.array([40.0]))
+    got_u, _ = windfield(lons, lats, jnp.array([100.0]))
+    got_hs, _ = wavefield(lons, lats, jnp.array([100.0]))
+    np.testing.assert_allclose(np.asarray(got_u), u10, rtol=1e-5)
+    np.testing.assert_allclose(np.asarray(got_hs), swh, rtol=1e-5)
