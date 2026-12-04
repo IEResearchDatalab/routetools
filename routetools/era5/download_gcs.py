@@ -154,7 +154,13 @@ def _select_corridor(
     else:
         ds = ds.sel({time_dim: slice(f"{year}-01-01", f"{year}-12-31")})
     if time_step > 1:
-        ds = ds.isel({time_dim: slice(None, None, time_step)})
+        # Anchor the step at a fixed epoch, not at the start of the selection,
+        # so that months and years downloaded separately join on a uniform
+        # time axis even when time_step does not divide 24 (for steps that
+        # divide 24 the selection is the same as before).
+        epoch = np.datetime64("1970-01-01T00:00", "ns")
+        hours = (ds[time_dim].values - epoch) // np.timedelta64(1, "h")
+        ds = ds.isel({time_dim: np.flatnonzero(hours % time_step == 0)})
 
     # Spatial selection
     # ERA5 latitude is typically 90 to -90 (descending)

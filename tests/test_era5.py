@@ -466,14 +466,14 @@ class TestLoadERA5LandMask:
 # ---------------------------------------------------------------------------
 
 
-def _make_wind_nc_valid_time(path: Path) -> None:
+def _make_wind_nc_valid_time(path: Path, day: int = 15) -> None:
     """Create a wind NetCDF using ``valid_time`` instead of ``time``."""
     times = np.array(
         [
-            "2024-01-15T00:00",
-            "2024-01-15T06:00",
-            "2024-01-15T12:00",
-            "2024-01-15T18:00",
+            f"2024-01-{day:02d}T00:00",
+            f"2024-01-{day:02d}T06:00",
+            f"2024-01-{day:02d}T12:00",
+            f"2024-01-{day:02d}T18:00",
         ],
         dtype="datetime64[ns]",
     )
@@ -628,7 +628,7 @@ class TestMultiFileConcat:
 
             # File 2: uses "valid_time" dimension
             p2 = Path(tmpdir) / "day16.nc"
-            _make_wind_nc_valid_time(p2)
+            _make_wind_nc_valid_time(p2, day=16)
 
             ds = _load_datasets([p1, p2])
             time_name = "valid_time" if "valid_time" in ds.dims else "time"
