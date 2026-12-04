@@ -1,10 +1,11 @@
 """The ERA5 loader must not assume a uniform, gap-free time axis.
 
-``_prepare_grid`` maps a query time to ``(t - t0) / dt`` with ``dt`` taken
-from the first two timestamps. ``_load_datasets`` used to concatenate the
-base year with any continuation files without checking the result, so a gap,
-a duplicated month, or a continuation file on another grid returned the
-weather of a different time or a calm sea, with no error.
+``_prepare_grid`` used to map a query time to ``(t - t0) / dt`` with ``dt``
+taken from the first two timestamps. ``_load_datasets`` used to concatenate
+the base year with any continuation files without checking the result, so a
+gap, a duplicated month, or a continuation file on another grid returned the
+weather of a different time or a calm sea, with no error.  Forecast files,
+whose step grows with lead time, must load and be interpolated in time.
 
 The first tests accept either the right value or a ``ValueError`` that names
 the problem; the later ones pin the check that fires.
@@ -193,7 +194,8 @@ def test_gap_names_the_time_axis(tmp_path):
         tmp_path / "era5_wind_atlantic_2025_02.nc", _hourly("2025-02-01T00", 48)
     )
     with pytest.raises(
-        ValueError, match="time axis is not uniform.*2024-12-31T23:00 is followed"
+        ValueError,
+        match="time axis has a gap.*745 h from 2024-12-31T23:00 to 2025-02-01T00:00",
     ):
         load_era5_windfield(loadable_era5_paths(base))
 
@@ -367,10 +369,6 @@ def test_latitude_that_drifts_slowly_is_rejected(tmp_path):
 # then 6-hourly.  The loader must accept a step that grows, map time through the
 # timestamps, and still refuse the gaps the uniform check used to catch.
 
-VARIABLE_STEP = pytest.mark.xfail(
-    strict=True, reason="the time axis must be uniform; a growing step is refused"
-)
-
 
 def _hours(*runs: tuple[float, float, float]) -> np.ndarray:
     """Concatenate ``(start, stop, step)`` runs of hours since EPOCH."""
@@ -396,7 +394,6 @@ FORECAST_AXES = {
 }
 
 
-@VARIABLE_STEP
 @pytest.mark.parametrize("axis", FORECAST_AXES, ids=list(FORECAST_AXES))
 def test_wind_on_a_growing_step_is_interpolated_in_time(tmp_path, axis):
     hours, queries = FORECAST_AXES[axis]
@@ -410,7 +407,6 @@ def test_wind_on_a_growing_step_is_interpolated_in_time(tmp_path, axis):
     np.testing.assert_allclose(np.asarray(u10), queries, atol=1e-3)
 
 
-@VARIABLE_STEP
 def test_waves_on_a_growing_step_are_interpolated_in_time(tmp_path):
     hours, queries = FORECAST_AXES["3h-6h"]
     hs = np.broadcast_to(hours[:, None, None], (len(hours), 2, 2)).astype(np.float32)
@@ -423,7 +419,6 @@ def test_waves_on_a_growing_step_are_interpolated_in_time(tmp_path):
     np.testing.assert_allclose(np.asarray(mwd), 90.0, atol=1e-3)
 
 
-@VARIABLE_STEP
 def test_departure_time_inside_the_coarser_steps(tmp_path):
     hours, _ = FORECAST_AXES["3h-6h"]
     path = tmp_path / "wind.nc"
@@ -434,7 +429,6 @@ def test_departure_time_inside_the_coarser_steps(tmp_path):
     np.testing.assert_allclose(np.asarray(u10), np.asarray(t) + 100.0, atol=1e-3)
 
 
-@VARIABLE_STEP
 def test_cubic_order_on_a_growing_step_hits_the_samples(tmp_path):
     hours, _ = FORECAST_AXES["3h-6h"]
     path = tmp_path / "wind.nc"
@@ -448,23 +442,28 @@ def test_cubic_order_on_a_growing_step_hits_the_samples(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "hours",
+    ("hours", "match"),
     [
         # 3-hourly, a day missing, then 3-hourly again.
-        _hours((0, 48, 3), (72, 96, 3)),
+        (
+            _hours((0, 48, 3), (72, 96, 3)),
+            r"24 h from 2025-01-02T00:00 to 2025-01-03T00:00, then 3 h",
+        ),
         # A finer step after a coarser one.
-        _hours((0, 12, 6), (12, 18, 3)),
+        (
+            _hours((0, 12, 6), (12, 18, 3)),
+            r"6 h from 2024-12-31T06:00 to 2024-12-31T12:00, then 3 h",
+        ),
     ],
     ids=["3h-gap-3h", "6h-then-3h"],
 )
-def test_a_shorter_step_after_a_longer_one_is_rejected(tmp_path, hours):
+def test_a_shorter_step_after_a_longer_one_is_rejected(tmp_path, hours, match):
     path = tmp_path / "wind.nc"
     _write_wind(path, _at_hours(hours))
-    with pytest.raises(ValueError, match="ERA5 time axis"):
+    with pytest.raises(ValueError, match="ERA5 time axis has a gap.*" + match):
         load_era5_windfield(path)
 
 
-@pytest.mark.xfail(strict=True, reason="a NaT time passes the uniform check")
 @pytest.mark.parametrize("where", [0, 3, 5])
 def test_missing_timestamps_are_rejected(tmp_path, where):
     path = tmp_path / "wind.nc"
