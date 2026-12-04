@@ -1,10 +1,7 @@
 import numpy as np
-import pytest
 import xarray as xr
 
-pytest.importorskip("h3", reason="optional 'h3' extra is not installed")
-
-from routetools.wrr_bench.ocean import Ocean  # noqa: E402
+from routetools.wrr_bench.ocean import Ocean
 
 
 def test_waves_create_land_when_geojson_missing():

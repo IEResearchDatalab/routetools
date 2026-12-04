@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import heapq
 
-import h3.api.basic_int as h3
 import numpy as np
 
+from routetools._optional import import_h3
 from routetools.wrr_bench import Ocean
 from routetools.wrr_bench.polygons import invert_polygon, multipolygon_to_h3_cells
 
@@ -44,6 +44,7 @@ class Node:
 
 
 def _get_route(last_node: Node) -> list[tuple]:
+    h3 = import_h3()
     route: list[tuple] = []
     node_now = last_node
     while node_now is not None:
@@ -55,6 +56,7 @@ def _get_route(last_node: Node) -> list[tuple]:
 def _get_neighbours(
     node: Node, ocean_cells: set[int], neighbour_disk_size: int = 3
 ) -> list[Node]:
+    h3 = import_h3()
     neighbours: list[Node] = []
     for neighbour in h3.grid_disk(node.hex_id, neighbour_disk_size):
         if neighbour != node.hex_id and neighbour in ocean_cells:
@@ -105,7 +107,13 @@ def circumnavigate(
     tuple[np.ndarray, np.ndarray]
         The optimized route with a fine reparametrization,
         as arrays of latitudes and longitudes.
+
+    Raises
+    ------
+    ModuleNotFoundError
+        If the optional ``h3`` extra is not installed.
     """
+    h3 = import_h3()
     # Replace the ocean data with one with all zero currents to compute the route
     ocean_zero = Ocean(
         bounding_box=data.bounding_box,

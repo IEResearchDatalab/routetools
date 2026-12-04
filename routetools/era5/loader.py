@@ -467,6 +467,21 @@ def load_dataset_epoch(
     return datetime.fromtimestamp(float(ts), tz=UTC).replace(tzinfo=None)
 
 
+@jax.jit
+def _unit_vector_components(
+    angle_deg: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return ``(sin, cos)`` of an angle in degrees; NaN (land) gives ``(0, 0)``.
+
+    Jitted so that the steps fuse and no full-size temporaries are kept.
+    """
+    rad = jnp.deg2rad(angle_deg)
+    return (
+        jnp.nan_to_num(jnp.sin(rad), nan=0.0),
+        jnp.nan_to_num(jnp.cos(rad), nan=0.0),
+    )
+
+
 def _build_field_closure(
     data_a: jnp.ndarray,
     data_b: jnp.ndarray,
@@ -500,8 +515,17 @@ def _build_field_closure(
         If ``True``, mark the returned function as ``time_variant``.
     b_is_angle : bool
         If ``True``, ``data_b`` is an angle in degrees.  It is interpolated
-        through its sine and cosine and returned modulo 360, so that 350
-        and 10 degrees give 0 (or 360) degrees, not 180.
+        through its sine and cosine and returned in ``[0, 360]``: 350 and 10
+        degrees give 0 (or 360) degrees, not 180.  NaN cells (land)
+        contribute a zero vector.  With ``order=1`` the result is the
+        interpolation-weighted mean of the stencil's unit vectors, so next
+        to land it is the mean direction of the sea cells.  Where the
+        interpolated vector is zero (all land, or directions that cancel
+        exactly) the angle is 0 with a zero gradient; where it is short
+        (nearly opposite directions) the gradient is steep.  With
+        ``order=3`` the B-spline prefilter spreads the land zeros beyond one
+        cell, and inside land the direction is arbitrary (Hs is about 0
+        there).  A NaN query point gives NaN, as for ``data_a``.
 
     Returns
     -------
@@ -512,8 +536,7 @@ def _build_field_closure(
     use_cubic = order >= 3
 
     if b_is_angle:
-        rad_b = jnp.deg2rad(data_b)
-        components = [data_a, jnp.sin(rad_b), jnp.cos(rad_b)]
+        components = [data_a, *_unit_vector_components(data_b)]
     else:
         components = [data_a, data_b]
 
@@ -587,7 +610,15 @@ def _build_field_closure(
             ]
         a = values[0]
         if b_is_angle:
-            b = jnp.mod(jnp.rad2deg(jnp.arctan2(values[1], values[2])), 360.0)
+            s, c = values[1], values[2]
+            # A zero vector has no direction: return 0 with a zero gradient,
+            # not NaN.  The (0, 1) substitute keeps arctan2's derivatives
+            # finite in both modes; (0, 0) would give NaN under jacfwd.
+            # Written as ~(<=) so that NaN (from NaN query points) stays NaN.
+            ok = ~(s * s + c * c <= 1e-12)
+            s = jnp.where(ok, s, 0.0)
+            c = jnp.where(ok, c, 1.0)
+            b = jnp.mod(jnp.rad2deg(jnp.arctan2(s, c)), 360.0)
         else:
             b = values[1]
 
@@ -809,8 +840,9 @@ def load_era5_wavefield(
     The returned function has the signature
     ``(lon, lat, t) -> (hs, mwd)``
     where ``hs`` is significant wave height in metres and ``mwd`` is mean wave
-    direction in degrees from North (modulo 360).  The direction is
-    interpolated as an angle, through its sine and cosine.
+    direction in degrees from North, in ``[0, 360]``.  The direction is
+    interpolated as an angle, through its sine and cosine; land cells
+    carry no direction.
 
     Parameters
     ----------
@@ -902,9 +934,9 @@ def load_era5_wavefield(
 
     ds.close()  # release file handles; data is now in JAX arrays
 
-    # Replace NaN with 0 (land points in wave data)
+    # Replace NaN with 0 in Hs (land points in wave data).  NaN directions
+    # stay: _build_field_closure gives them no direction.
     hmat = jnp.nan_to_num(hmat, nan=0.0)
-    dmat = jnp.nan_to_num(dmat, nan=0.0)
 
     logger.info(
         "Loaded ERA5 waves: shape=%s, lat=[%.1f, %.1f], lon=[%.1f, %.1f], "
