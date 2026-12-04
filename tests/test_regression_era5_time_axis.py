@@ -540,9 +540,6 @@ def test_a_gap_after_the_first_timestamp_is_rejected(tmp_path):
 # is a change of step, not a gap.
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a window cut after a change of step is refused as a gap"
-)
 @pytest.mark.parametrize(
     ("hours", "start", "end", "queries"),
     [
@@ -568,9 +565,6 @@ def test_a_window_cut_after_a_change_of_step_loads(
     np.testing.assert_allclose(np.asarray(u10), queries, atol=1e-3)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="the message does not say that the step may change there"
-)
 def test_data_that_end_one_step_after_a_jump_are_refused(tmp_path):
     """At the end of the data, a change of step and a gap look the same."""
     path = tmp_path / "wind.nc"
@@ -634,7 +628,6 @@ def test_missing_timestamps_are_counted(tmp_path, where):
         load_era5_windfield(path)
 
 
-@pytest.mark.xfail(strict=True, reason="the NaT message does not name the file")
 def test_missing_timestamps_name_the_file(tmp_path):
     base = tmp_path / "era5_wind_atlantic_2024.nc"
     _write_wind(base, _hourly("2024-12-31T00", 24))
