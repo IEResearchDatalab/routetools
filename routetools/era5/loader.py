@@ -343,13 +343,18 @@ def _outer_time_steps(full: xr.Dataset, window: xr.Dataset) -> tuple[float, floa
 
     The hours from the timestamp before the window to its first one, and
     from its last one to the timestamp after it; ``0.0`` where the window
-    reaches the end of the data.  ``_check_time_axis`` compares the steps at
-    the ends of the window with them.
+    reaches the end of the data, or if the data are not sorted.
+    ``_check_time_axis`` compares the steps at the ends of the window with
+    them.
     """
     name = _get_coord_name(full, ["time", "valid_time"])
     times = full[name].values
     inside = window[name].values
-    if inside.size == 0 or inside.size == times.size:
+    if (
+        inside.size == 0
+        or inside.size == times.size
+        or not np.all(times[1:] > times[:-1])
+    ):
         return 0.0, 0.0
     hour = np.timedelta64(1, "h")
     first = int(np.searchsorted(times, inside[0]))

@@ -540,7 +540,6 @@ def test_a_gap_after_the_first_timestamp_is_rejected(tmp_path):
 # is a change of step, not a gap.
 
 
-@pytest.mark.xfail(strict=True, reason="unsorted data outside the window hide a gap")
 def test_unsorted_data_outside_a_window_do_not_hide_a_gap(tmp_path):
     path = tmp_path / "wind.nc"
     _write_wind(path, _at_hours(np.concatenate([np.arange(11.0), [40.0, 100.0, 41.0]])))
