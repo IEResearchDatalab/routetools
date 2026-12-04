@@ -391,10 +391,24 @@ FORECAST_AXES = {
         _hours((0, 90, 1), (90, 144, 3), (144, 240, 6)),
         [0.5, 89.5, 91.0, 100.0, 143.0, 147.0, 239.0],
     ),
+    # Hourly, 3-hourly, 6-hourly, then 2-hourly: the step also shrinks.
+    "1h-3h-6h-2h": (
+        _hours((0, 3, 1), (3, 9, 3), (9, 27, 6), (27, 31, 2)),
+        [0.5, 2.5, 4.5, 12.0, 24.0, 28.0, 30.0],
+    ),
 }
+ONLY_GROWING = pytest.mark.xfail(
+    strict=True, reason="a step shorter than the one before it is refused"
+)
 
 
-@pytest.mark.parametrize("axis", FORECAST_AXES, ids=list(FORECAST_AXES))
+@pytest.mark.parametrize(
+    "axis",
+    [
+        pytest.param(a, id=a, marks=[ONLY_GROWING] if a == "1h-3h-6h-2h" else [])
+        for a in FORECAST_AXES
+    ],
+)
 def test_wind_on_a_growing_step_is_interpolated_in_time(tmp_path, axis):
     hours, queries = FORECAST_AXES[axis]
     path = tmp_path / "wind.nc"
@@ -472,4 +486,109 @@ def test_missing_timestamps_are_rejected(tmp_path, where):
     u10 = np.zeros((6, 2, 2), np.float32)
     _write(path, times, LONS, {"u10": u10, "v10": u10})
     with pytest.raises(ValueError, match="time axis has missing timestamps"):
+        load_era5_windfield(path)
+
+
+# A gap is a step much longer than the steps next to it.  Steps that change
+# without such a jump (finer after coarser, a timestamp a minute off, one
+# missing timestamp) load, and time is mapped through the timestamps.
+
+
+@ONLY_GROWING
+@pytest.mark.parametrize(
+    ("hours", "queries"),
+    [
+        (_hours((0, 12, 6), (12, 18, 3)), [3.0, 13.5, 16.0]),
+        (_hours((0, 5, 1), (7, 12, 1)), [5.5, 6.0, 6.5, 8.0]),  # 6 h missing
+        (np.array([0, 1, 2 + 1 / 60, 3, 4]), [1.5, 2.0, 2.5, 3.5]),  # 1 min off
+    ],
+    ids=["6h-then-3h", "one-missing", "one-minute-off"],
+)
+def test_a_change_of_step_without_a_jump_loads(tmp_path, hours, queries):
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(hours))
+    windfield = load_era5_windfield(path)
+    t = jnp.asarray(queries)
+    u10, _ = windfield(jnp.full(t.shape, -50.0), jnp.full(t.shape, 40.0), t)
+    np.testing.assert_allclose(np.asarray(u10), queries, atol=1e-3)
+
+
+def test_two_missing_timestamps_are_rejected(tmp_path):
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(_hours((0, 5, 1), (8, 12, 1))))
+    with pytest.raises(ValueError, match="ERA5 time axis"):
+        load_era5_windfield(path)
+
+
+@pytest.mark.xfail(strict=True, reason="a gap before the last timestamp is missed")
+def test_gap_before_the_last_timestamp_is_rejected(tmp_path):
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    _write_wind(base, _hourly("2024-12-31T00", 24))
+    _write_wind(
+        tmp_path / "era5_wind_atlantic_2025_02.nc", _hourly("2025-02-01T00", 48)
+    )
+    with pytest.raises(ValueError, match="ERA5 time axis"):
+        load_era5_windfield(loadable_era5_paths(base), time_end="2025-02-01T00")
+
+
+SUB_HOURLY_VIA_INTERP = pytest.mark.xfail(
+    strict=True, reason="float rounding of the step sends the axis through interp"
+)
+
+
+@pytest.mark.parametrize(
+    "minutes",
+    [
+        pytest.param(7, marks=SUB_HOURLY_VIA_INTERP),
+        pytest.param(10, marks=SUB_HOURLY_VIA_INTERP),
+        15,
+        pytest.param(20, marks=SUB_HOURLY_VIA_INTERP),
+        60,
+        180,
+    ],
+)
+@pytest.mark.parametrize("order", [1, 3])
+def test_uniform_axes_keep_the_constant_step(tmp_path, minutes, order):
+    """A uniform axis gives exactly what the constant-step mapping gives."""
+    from routetools.era5.loader import _build_field_closure, _prepare_grid
+
+    n = 50
+    times = EPOCH + np.arange(n) * np.timedelta64(minutes, "m")
+    rng = np.random.default_rng(minutes)
+    u10 = rng.normal(size=(n, 2, 2)).astype(np.float32)
+    path = tmp_path / "wind.nc"
+    _write(path, times, LONS, {"u10": u10, "v10": -u10})
+    departure = str(times[3])
+    windfield = load_era5_windfield(path, order=order, departure_time=departure)
+
+    with xr.open_dataset(path, engine="scipy") as ds:
+        grid = _prepare_grid(ds.load(), departure)
+    constant_step = _build_field_closure(
+        jnp.asarray(grid["ds"]["u10"].values, dtype=jnp.float32),
+        jnp.asarray(grid["ds"]["v10"].values, dtype=jnp.float32),
+        grid["begin"],
+        grid["spacing"],
+        grid["departure_offset_h"],
+        order=order,
+    )
+    span_h = (n - 1) * minutes / 60
+    t = jnp.asarray(rng.uniform(-0.2 * span_h, 1.2 * span_h, 64), dtype=jnp.float32)
+    lon = jnp.asarray(rng.uniform(-50.0, -49.75, 64), dtype=jnp.float32)
+    lat = jnp.asarray(rng.uniform(40.0, 40.25, 64), dtype=jnp.float32)
+    np.testing.assert_array_equal(
+        np.asarray(windfield(lon, lat, t)[0]), np.asarray(constant_step(lon, lat, t)[0])
+    )
+
+
+@pytest.mark.parametrize(
+    "where",
+    [pytest.param(0, marks=pytest.mark.xfail(strict=True, reason="counts 6")), 3, 5],
+)
+def test_missing_timestamps_are_counted(tmp_path, where):
+    path = tmp_path / "wind.nc"
+    times = _hourly("2024-12-31T00", 6).astype("datetime64[ns]")
+    times[where] = np.datetime64("NaT")
+    u10 = np.zeros((6, 2, 2), np.float32)
+    _write(path, times, LONS, {"u10": u10, "v10": u10})
+    with pytest.raises(ValueError, match=f"1 of 6, the first at position {where}"):
         load_era5_windfield(path)
