@@ -66,8 +66,9 @@ def _weather(corridor: str, lon, lat):
     """``(u10, v10, swh, mwd)``: linear in longitude and latitude, never 0."""
     x = _east(corridor, lon) - (120.0 if corridor == "pacific" else -90.0)
     slope = 0.2 if corridor == "pacific" else 0.25
-    # Wind above 20 m/s at the eastern end of each corridor (scorer limit).
-    return 2.0 + slope * x, 0.1 * (lat - 10.0), 0.5 + 0.04 * x, 30.0 + 2.0 * lat
+    # Wind above 20 m/s and waves above 7 m at the eastern end of each
+    # corridor (the scorer's limits).
+    return 2.0 + slope * x, 0.1 * (lat - 10.0), 0.5 + 0.08 * x, 30.0 + 2.0 * lat
 
 
 def _write_era5(directory: Path, corridor: str, form: str) -> tuple[Path, Path]:
@@ -315,6 +316,20 @@ def _load_scorer(tmp_path, monkeypatch):
     return module
 
 
+def _scores(result) -> tuple[float, int, int]:
+    """Energy, wind and wave violations from ``evaluate_route``'s result.
+
+    It is a tuple on main, and a dict once routetools#78 is merged.
+    """
+    if isinstance(result, dict):
+        return (
+            result["energy_mwh"],
+            result["wind_violation_segs"],
+            result["wave_violation_segs"],
+        )
+    return tuple(result)
+
+
 def _waypoints(path: Path) -> list[tuple[datetime, float, float]]:
     df = _read(path)
     return [
@@ -358,15 +373,17 @@ def test_scorer_gets_the_weather_of_every_file_b(tmp_path, monkeypatch, corridor
     for path in paths:
         errors, _ = scoring.validate_file_b(path, case_id)
         assert errors == []
-        results.append(score(case_id, _waypoints(path), departure))
+        results.append(_scores(score(case_id, _waypoints(path), departure)))
     (energy, wind_violations, wave_violations), *others = results
-    # The scorer counts the wind above 20 m/s at every point of the track
-    # resampled every EVAL_DT_MINUTES: count them from the known field.
+    # The scorer counts the wind above 20 m/s and the waves above 7 m at every
+    # point of the track resampled every EVAL_DT_MINUTES: count them from the
+    # known field.
     points = scoring._resample_waypoints(_waypoints(reference), scoring.EVAL_DT_MINUTES)
     lat = np.array([p[1] for p in points])
     lon = np.array([p[2] for p in points])
-    u10, v10, _, _ = _weather(corridor, lon, lat)
+    u10, v10, swh, _ = _weather(corridor, lon, lat)
     assert wind_violations == int(np.sum(np.hypot(u10, v10) > 20.0)) > 0
+    assert wave_violations == int(np.sum(swh > 7.0)) > 0
     for other in others:
         assert other[0] == pytest.approx(energy, rel=1e-6)
         assert other[1:] == (wind_violations, wave_violations)
