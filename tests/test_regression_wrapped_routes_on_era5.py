@@ -277,18 +277,8 @@ ROUTE_FORMS = [
     ("atlantic", "-180-180"),
     ("atlantic", "0-360"),
 ]
-NOT_NORMALISED = pytest.mark.xfail(
-    strict=True, reason="write_file_b writes longitudes as it is given them"
-)
 FORM_PARAMS = [
-    pytest.param(
-        corridor,
-        form,
-        id=f"{corridor}-{form}",
-        marks=[NOT_NORMALISED]
-        if (corridor, form) in {("pacific", "-180-180"), ("atlantic", "0-360")}
-        else [],
-    )
+    pytest.param(corridor, form, id=f"{corridor}-{form}")
     for corridor, form in ROUTE_FORMS
 ]
 
@@ -330,19 +320,8 @@ def _waypoints(path: Path) -> list[tuple[datetime, float, float]]:
     ]
 
 
-SCORER_PARAMS = [
-    pytest.param(
-        corridor,
-        form,
-        id=f"{corridor}-{form}",
-        marks=[NOT_NORMALISED] if (corridor, form) == ("atlantic", "0-360") else [],
-    )
-    for corridor, form in ROUTE_FORMS
-]
-
-
 @pytest.mark.filterwarnings("ignore:numpy.ndarray size changed:RuntimeWarning")
-@pytest.mark.parametrize(("corridor", "form"), SCORER_PARAMS)
+@pytest.mark.parametrize(("corridor", "form"), FORM_PARAMS)
 def test_scorer_gets_the_weather_of_every_file_b(tmp_path, monkeypatch, corridor, form):
     """The Codabench scorer scores a File B from routetools like the runner's.
 
