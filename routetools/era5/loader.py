@@ -407,16 +407,13 @@ def _build_field_closure(
         else:
             shape = None
 
-        # Put equivalent wrapped longitudes into the dataset convention.  For
-        # example, a Pacific point stored as -179 degrees is sampled at 181
-        # degrees on a [100, 250] ERA5 grid.  Values with no modulo-360
-        # equivalent inside the grid remain unchanged so the configured
-        # boundary mode still governs genuinely out-of-domain queries.
-        lon_equivalent = lon + 360.0 * jnp.round(
-            (0.5 * (lon_min + lon_max) - lon) / 360.0
-        )
-        equivalent_in_bounds = (lon_equivalent >= lon_min) & (lon_equivalent <= lon_max)
-        lon = jnp.where(equivalent_in_bounds, lon_equivalent, lon)
+        # Put equivalent wrapped longitudes into the dataset convention: the
+        # equivalent nearest the middle of the grid.  For example, a Pacific
+        # point stored as -179 degrees is sampled at 181 degrees on a
+        # [100, 250] ERA5 grid.  A point outside the grid stays on its own
+        # side of it, so the boundary mode clamps it to the nearer edge
+        # (-99 degrees is 261, past the east edge of [100, 250]).
+        lon = lon + 360.0 * jnp.round((0.5 * (lon_min + lon_max) - lon) / 360.0)
 
         # Build coordinates: [t, lat, lon]
         x = jnp.stack([ts_full, lat, lon], axis=-1)

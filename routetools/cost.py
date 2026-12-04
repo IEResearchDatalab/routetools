@@ -12,6 +12,7 @@ from routetools._cost.haversine import (
 )
 from routetools._cost.haversine import (
     haversine_meters_components,
+    unwrap_curve_longitudes,
 )
 from routetools._cost.waves import wave_adjusted_speed
 from routetools.land import Land, move_curve_away_from_land
@@ -41,11 +42,17 @@ def segment_bearings_deg(curve: jnp.ndarray) -> np.ndarray:
     -------
     np.ndarray
         Shape ``(L-1,)`` bearing in degrees on ``[0, 360)``.
+
+    Notes
+    -----
+    Longitude differences are wrapped to ``[-180, 180]`` degrees, so a
+    segment across the antimeridian points the short way round.
     """
     lon = np.asarray(curve[:, 0], dtype=np.float64)
     lat = np.asarray(curve[:, 1], dtype=np.float64)
 
     dlon = np.diff(lon)
+    dlon = dlon - 360.0 * np.round(dlon / 360.0)
     dlat = np.diff(lat)
     lat_mid = np.radians((lat[:-1] + lat[1:]) / 2)
 
@@ -90,6 +97,14 @@ def evaluate_route_energy(
     -------
     tuple[float, float, float]
         ``(energy_mwh, max_tws_mps, max_hs_m)``.
+
+    Notes
+    -----
+    A track written in ``[-180, 180]`` is first made continuous across the
+    antimeridian, with its first waypoint in ``[-180, 180)`` (see
+    :func:`routetools._cost.haversine.unwrap_curve_longitudes`).  The field
+    closures may therefore receive longitudes beyond 180 or below -180; the
+    ERA5 closures map them onto their grid.
     """
     if predict_power_batch is None:
         raise ModuleNotFoundError(
@@ -100,6 +115,10 @@ def evaluate_route_energy(
     if n_points < 2:
         raise ValueError(f"curve must have at least 2 points, got {n_points}")
     n_seg = n_points - 1
+
+    # Tracks in [-180, 180] jump at the antimeridian; make them continuous so
+    # that segment midpoints (where the weather is sampled) are right.
+    curve = unwrap_curve_longitudes(curve)
 
     mid_lon = np.asarray((curve[:-1, 0] + curve[1:, 0]) / 2, dtype=np.float64)
     mid_lat = np.asarray((curve[:-1, 1] + curve[1:, 1]) / 2, dtype=np.float64)
@@ -197,6 +216,11 @@ def cost_function(
 ) -> jnp.ndarray:
     """
     Compute the cost of a batch of paths navigating over a vector field.
+
+    With ``spherical_correction=True`` the fields are sampled at the
+    midpoint of the raw longitudes, so the curves must be continuous across
+    the antimeridian (see
+    :func:`routetools._cost.haversine.unwrap_curve_longitudes`).
 
     This function selects the appropriate cost function based on the
     parameters provided. It can handle time-invariant and time-variant vector
@@ -646,7 +670,10 @@ def cost_function_rise(
     gradient-based optimisation in the future.
 
     Each segment takes ``dt = travel_time / (L-1)``.  Wind and waves are
-    sampled at each segment midpoint at its corresponding timestamp.
+    sampled at each segment midpoint at its corresponding timestamp.  The
+    midpoints are taken from the raw longitudes, so the curves must be
+    continuous across the antimeridian (see
+    :func:`routetools._cost.haversine.unwrap_curve_longitudes`).
 
     Parameters
     ----------
