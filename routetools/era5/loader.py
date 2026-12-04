@@ -15,11 +15,12 @@ The ``t`` coordinate represents *hours elapsed since a reference epoch*
 (typically the departure time).  The loader precomputes the mapping from
 absolute NetCDF timestamps to a ``[0, N_t)`` integer index so that
 interpolation via ``jax.scipy.ndimage.map_coordinates`` works correctly.
-Latitude and longitude must be uniform.  The time step may grow, as it does
-with lead time in forecast files (for example 3-hourly, then 6-hourly), but
-must not get shorter.  The loaders raise ``ValueError`` for data with gaps,
-overlaps with different data, a finer time step after a coarser one, or
-files on different grids.
+Latitude and longitude must be uniform.  The time step may change, as it
+does with lead time in forecast files (for example 3-hourly, then
+6-hourly), and time is then mapped through the timestamps.  The loaders
+raise ``ValueError`` for data with gaps (a step more than twice as long as
+the steps next to it), missing timestamps, overlaps with different data,
+or files on different grids.
 """
 
 from __future__ import annotations
@@ -315,31 +316,35 @@ def _check_uniform_axis(values: np.ndarray, name: str, unit: str = "") -> None:
         )
 
 
-# A time step may be shorter than the one before it by up to this much (one
-# second) without being read as a gap.
-_TIME_STEP_TOLERANCE_H = 1.0 / 3600.0
+# A step longer than twice each step next to it, by more than this (one
+# second), is read as a gap.
+_TIME_GAP_TOLERANCE_H = 1.0 / 3600.0
 
 
 def _check_time_axis(times_hours: np.ndarray, times: np.ndarray) -> None:
     """Raise ``ValueError`` unless the time axis can be interpolated.
 
     The timestamps must be valid (no NaT) and strictly increasing.  The step
-    may change, but only grow: forecast files are often 3-hourly up to some
-    lead time and 6-hourly after it, and the field closures map time through
-    the timestamps when the step changes.  A step shorter than the one
-    before it (by more than a second) is refused, because it usually means a
-    gap or a misplaced file: hourly data with a missing month would
-    otherwise be interpolated across the month.  A gap followed by a single
-    last timestamp, with no step after it, is not caught.
+    may change: forecast files are often 3-hourly up to some lead time and
+    6-hourly after it, and the field closures map time through the
+    timestamps when the step changes.  A single step more than twice as long
+    as each step next to it (or as its only neighbour, at either end) is a
+    gap, such as a missing month between hourly files, and is refused: the
+    loader would interpolate across it.  Not caught: one missing timestamp
+    (a step twice as long as its neighbours), and a gap, a lone timestamp,
+    then another gap.
 
     *times_hours* are the timestamps in hours since the first one, and
     *times* the timestamps themselves, used in the messages.
     """
-    missing = np.flatnonzero(~np.isfinite(times_hours))
+    if np.issubdtype(times.dtype, np.datetime64):
+        missing = np.flatnonzero(np.isnat(times))
+    else:
+        missing = np.flatnonzero(~np.isfinite(times_hours))
     if missing.size:
         raise ValueError(
             f"ERA5 time axis has missing timestamps (NaT): {missing.size} of "
-            f"{len(times_hours)}, the first at position {int(missing[0])}. "
+            f"{len(times)}, the first at position {int(missing[0])}. "
             "Check the data files."
         )
     if len(times_hours) < 2:
@@ -356,16 +361,22 @@ def _check_time_axis(times_hours: np.ndarray, times: np.ndarray) -> None:
             f"ERA5 time axis is not increasing: {at(i)} is followed by "
             f"{at(i + 1)}. Check the data files for overlaps."
         )
-    shorter = np.flatnonzero(steps[1:] < steps[:-1] - _TIME_STEP_TOLERANCE_H)
-    if shorter.size:
-        i = int(shorter[0]) + 1  # steps[i] is shorter than steps[i - 1]
+    if len(steps) < 2:
+        return
+    before = np.concatenate([[0.0], steps[:-1]])
+    after = np.concatenate([steps[1:], [0.0]])
+    gaps = np.flatnonzero(
+        steps > 2.0 * np.maximum(before, after) + _TIME_GAP_TOLERANCE_H
+    )
+    if gaps.size:
+        i = int(gaps[0])
+        neighbours = [f"{x:g} h" for x in (before[i], after[i]) if x > 0]
         raise ValueError(
-            f"ERA5 time axis has a gap, or a finer step after a coarser one: "
-            f"the step is {steps[i - 1]:g} h from {at(i - 1)} to {at(i)}, "
-            f"then {steps[i]:g} h to {at(i + 1)}. The time step may grow, as "
-            "with lead time in forecast files, but not get shorter: the "
-            "loader would interpolate across the missing data. Check the "
-            "data files."
+            f"ERA5 time axis has a gap: {at(i)} is followed by {at(i + 1)}, "
+            f"{steps[i]:g} h later, more than twice the "
+            f"{'steps' if len(neighbours) > 1 else 'step'} next to it "
+            f"({' and '.join(neighbours)}). The loader would interpolate "
+            "across the missing data. Check the data files."
         )
 
 
@@ -425,7 +436,7 @@ def _prepare_grid(
 
     Raises ``ValueError`` if the latitude or longitude axis is not
     increasing and uniform, or if the time axis has missing timestamps, is
-    not increasing, or has a step shorter than the one before it.
+    not increasing, or has a gap (see ``_check_time_axis``).
     """
     lat_name = _get_coord_name(ds, ["latitude", "lat"])
     lon_name = _get_coord_name(ds, ["longitude", "lon"])
@@ -464,7 +475,7 @@ def _prepare_grid(
     dlon = float(lons[1] - lons[0]) if len(lons) > 1 else 1.0
 
     # The closures assume uniform latitude and longitude axes
-    # (index = (x - x0) / step); time may have a step that grows.
+    # (index = (x - x0) / step); the time step may change.
     _check_time_axis(times_hours, times)
     _check_uniform_axis(lats, "latitude", " deg")
     _check_uniform_axis(lons, "longitude", " deg")
@@ -589,8 +600,10 @@ def _build_field_closure(
         index is clamped to the first or last timestamp.  With ``order=3``
         the B-spline is then fitted over the index, not over time: it goes
         through the samples, but near a change of step it is not the cubic
-        spline in time.  On a uniform axis, or if omitted, the constant step
-        is used.
+        spline in time (on data linear in time, 3-hourly then 6-hourly, it
+        is off by up to about 0.24 h, and its time derivative jumps).  On a
+        uniform axis (steps equal within 1e-9 h), or if omitted, the
+        constant step is used.
 
     Returns
     -------
@@ -607,7 +620,7 @@ def _build_field_closure(
     if timestamps is not None:
         timestamp_values = np.asarray(timestamps, dtype=np.float64)
         time_steps = np.diff(timestamp_values)
-        if time_steps.size and np.any(time_steps != time_steps[0]):
+        if time_steps.size and np.ptp(time_steps) > 1e-9:
             time_coords = jnp.asarray(timestamp_values, dtype=jnp.float32)
             time_indices = jnp.arange(time_coords.shape[0], dtype=jnp.float32)
 

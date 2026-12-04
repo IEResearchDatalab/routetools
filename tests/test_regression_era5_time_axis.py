@@ -195,7 +195,8 @@ def test_gap_names_the_time_axis(tmp_path):
     )
     with pytest.raises(
         ValueError,
-        match="time axis has a gap.*745 h from 2024-12-31T23:00 to 2025-02-01T00:00",
+        match="time axis has a gap: 2024-12-31T23:00 is followed by "
+        "2025-02-01T00:00, 745 h later",
     ):
         load_era5_windfield(loadable_era5_paths(base))
 
@@ -397,19 +398,10 @@ FORECAST_AXES = {
         [0.5, 2.5, 4.5, 12.0, 24.0, 28.0, 30.0],
     ),
 }
-ONLY_GROWING = pytest.mark.xfail(
-    strict=True, reason="a step shorter than the one before it is refused"
-)
 
 
-@pytest.mark.parametrize(
-    "axis",
-    [
-        pytest.param(a, id=a, marks=[ONLY_GROWING] if a == "1h-3h-6h-2h" else [])
-        for a in FORECAST_AXES
-    ],
-)
-def test_wind_on_a_growing_step_is_interpolated_in_time(tmp_path, axis):
+@pytest.mark.parametrize("axis", FORECAST_AXES, ids=list(FORECAST_AXES))
+def test_wind_on_a_changing_step_is_interpolated_in_time(tmp_path, axis):
     hours, queries = FORECAST_AXES[axis]
     path = tmp_path / "wind.nc"
     _write_wind(path, _at_hours(hours))
@@ -455,26 +447,15 @@ def test_cubic_order_on_a_growing_step_hits_the_samples(tmp_path):
     np.testing.assert_allclose(np.asarray(u10), np.asarray(t), atol=1e-2)
 
 
-@pytest.mark.parametrize(
-    ("hours", "match"),
-    [
-        # 3-hourly, a day missing, then 3-hourly again.
-        (
-            _hours((0, 48, 3), (72, 96, 3)),
-            r"24 h from 2025-01-02T00:00 to 2025-01-03T00:00, then 3 h",
-        ),
-        # A finer step after a coarser one.
-        (
-            _hours((0, 12, 6), (12, 18, 3)),
-            r"6 h from 2024-12-31T06:00 to 2024-12-31T12:00, then 3 h",
-        ),
-    ],
-    ids=["3h-gap-3h", "6h-then-3h"],
-)
-def test_a_shorter_step_after_a_longer_one_is_rejected(tmp_path, hours, match):
+def test_a_missing_day_is_rejected(tmp_path):
     path = tmp_path / "wind.nc"
-    _write_wind(path, _at_hours(hours))
-    with pytest.raises(ValueError, match="ERA5 time axis has a gap.*" + match):
+    _write_wind(path, _at_hours(_hours((0, 48, 3), (72, 96, 3))))
+    with pytest.raises(
+        ValueError,
+        match=r"time axis has a gap: 2025-01-02T00:00 is followed by "
+        r"2025-01-03T00:00, 24 h later, more than twice the steps next to it "
+        r"\(3 h and 3 h\)",
+    ):
         load_era5_windfield(path)
 
 
@@ -494,7 +475,6 @@ def test_missing_timestamps_are_rejected(tmp_path, where):
 # missing timestamp) load, and time is mapped through the timestamps.
 
 
-@ONLY_GROWING
 @pytest.mark.parametrize(
     ("hours", "queries"),
     [
@@ -516,36 +496,25 @@ def test_a_change_of_step_without_a_jump_loads(tmp_path, hours, queries):
 def test_two_missing_timestamps_are_rejected(tmp_path):
     path = tmp_path / "wind.nc"
     _write_wind(path, _at_hours(_hours((0, 5, 1), (8, 12, 1))))
-    with pytest.raises(ValueError, match="ERA5 time axis"):
+    with pytest.raises(ValueError, match="3 h later, more than twice the steps"):
         load_era5_windfield(path)
 
 
-@pytest.mark.xfail(strict=True, reason="a gap before the last timestamp is missed")
 def test_gap_before_the_last_timestamp_is_rejected(tmp_path):
     base = tmp_path / "era5_wind_atlantic_2024.nc"
     _write_wind(base, _hourly("2024-12-31T00", 24))
     _write_wind(
         tmp_path / "era5_wind_atlantic_2025_02.nc", _hourly("2025-02-01T00", 48)
     )
-    with pytest.raises(ValueError, match="ERA5 time axis"):
+    with pytest.raises(
+        ValueError, match="gap: 2024-12-31T23:00 is followed by 2025-02-01T00:00"
+    ):
         load_era5_windfield(loadable_era5_paths(base), time_end="2025-02-01T00")
-
-
-SUB_HOURLY_VIA_INTERP = pytest.mark.xfail(
-    strict=True, reason="float rounding of the step sends the axis through interp"
-)
 
 
 @pytest.mark.parametrize(
     "minutes",
-    [
-        pytest.param(7, marks=SUB_HOURLY_VIA_INTERP),
-        pytest.param(10, marks=SUB_HOURLY_VIA_INTERP),
-        15,
-        pytest.param(20, marks=SUB_HOURLY_VIA_INTERP),
-        60,
-        180,
-    ],
+    [7, 10, 15, 20, 60, 180],
 )
 @pytest.mark.parametrize("order", [1, 3])
 def test_uniform_axes_keep_the_constant_step(tmp_path, minutes, order):
@@ -582,7 +551,7 @@ def test_uniform_axes_keep_the_constant_step(tmp_path, minutes, order):
 
 @pytest.mark.parametrize(
     "where",
-    [pytest.param(0, marks=pytest.mark.xfail(strict=True, reason="counts 6")), 3, 5],
+    [0, 3, 5],
 )
 def test_missing_timestamps_are_counted(tmp_path, where):
     path = tmp_path / "wind.nc"
