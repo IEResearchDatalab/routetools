@@ -416,23 +416,37 @@ def test_wind_on_a_changing_step_is_interpolated_in_time(tmp_path, axis):
 def test_waves_on_a_growing_step_are_interpolated_in_time(tmp_path):
     hours, queries = FORECAST_AXES["3h-6h"]
     hs = np.broadcast_to(hours[:, None, None], (len(hours), 2, 2)).astype(np.float32)
+    # The direction turns 10 degrees an hour: 30 per 3-hourly step, 60 per
+    # 6-hourly one.
+    mwd = (10.0 * hs) % 360.0
     path = tmp_path / "waves.nc"
-    _write(path, _at_hours(hours), LONS, {"swh": hs, "mwd": np.full_like(hs, 90.0)})
+    _write(path, _at_hours(hours), LONS, {"swh": hs, "mwd": mwd})
     wavefield = load_era5_wavefield(path)
     t = jnp.asarray(queries)
-    hs_got, mwd = wavefield(jnp.full(t.shape, -50.0), jnp.full(t.shape, 40.0), t)
+    hs_got, mwd_got = wavefield(jnp.full(t.shape, -50.0), jnp.full(t.shape, 40.0), t)
     np.testing.assert_allclose(np.asarray(hs_got), queries, atol=1e-3)
-    np.testing.assert_allclose(np.asarray(mwd), 90.0, atol=1e-3)
+    # Directions are interpolated as unit vectors, linearly in time between
+    # the two samples around each query.
+    i = np.searchsorted(hours, queries, side="right") - 1
+    w = (np.asarray(queries) - hours[i]) / (hours[i + 1] - hours[i])
+    a, b = np.deg2rad(10.0 * hours[i]), np.deg2rad(10.0 * hours[i + 1])
+    want = np.rad2deg(
+        np.arctan2(
+            (1 - w) * np.sin(a) + w * np.sin(b), (1 - w) * np.cos(a) + w * np.cos(b)
+        )
+    )
+    diff = (np.asarray(mwd_got) - want + 180.0) % 360.0 - 180.0
+    np.testing.assert_allclose(diff, 0.0, atol=1e-2)
 
 
 def test_departure_time_inside_the_coarser_steps(tmp_path):
     hours, _ = FORECAST_AXES["3h-6h"]
     path = tmp_path / "wind.nc"
     _write_wind(path, _at_hours(hours))
-    windfield = load_era5_windfield(path, departure_time="2025-01-04T04")  # +100 h
-    t = jnp.array([0.0, 47.0, 50.0, 250.0])
+    windfield = load_era5_windfield(path, departure_time="2025-01-06T06")  # +150 h
+    t = jnp.array([0.0, 3.0, 50.0, 200.0])
     u10, _ = windfield(jnp.full(4, -50.0), jnp.full(4, 40.0), t)
-    np.testing.assert_allclose(np.asarray(u10), np.asarray(t) + 100.0, atol=1e-3)
+    np.testing.assert_allclose(np.asarray(u10), np.asarray(t) + 150.0, atol=1e-3)
 
 
 def test_cubic_order_on_a_growing_step_hits_the_samples(tmp_path):
@@ -512,6 +526,63 @@ def test_gap_before_the_last_timestamp_is_rejected(tmp_path):
         load_era5_windfield(loadable_era5_paths(base), time_end="2025-02-01T00")
 
 
+def test_a_gap_after_the_first_timestamp_is_rejected(tmp_path):
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(_hours((0, 0, 1), (24, 30, 1))))
+    with pytest.raises(
+        ValueError, match=r"24 h later, more than twice the step next to it \(1 h\)"
+    ):
+        load_era5_windfield(path)
+
+
+# A time window cut just after a change of step ends (or starts) with a
+# single step of the new length.  The data outside the window show that it
+# is a change of step, not a gap.
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a window cut after a change of step is refused as a gap"
+)
+@pytest.mark.parametrize(
+    ("hours", "start", "end", "queries"),
+    [
+        (_hours((0, 90, 1), (90, 144, 3)), None, 93.0, [88.5, 91.5, 93.0]),
+        (_hours((0, 48, 1), (48, 96, 6)), None, 54.0, [47.5, 51.0, 54.0]),
+        (_hours((0, 48, 6), (48, 72, 1)), 42.0, None, [42.0, 45.0, 48.5, 60.0]),
+    ],
+    ids=["1h-3h-ends-at-93h", "1h-6h-ends-at-54h", "6h-1h-starts-at-42h"],
+)
+def test_a_window_cut_after_a_change_of_step_loads(
+    tmp_path, hours, start, end, queries
+):
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(hours))
+    windfield = load_era5_windfield(
+        path,
+        time_start=None if start is None else str(_at_hours([start])[0]),
+        time_end=None if end is None else str(_at_hours([end])[0]),
+    )
+    # Times are in hours since the window's first timestamp.
+    t = jnp.asarray(queries) - (0.0 if start is None else start)
+    u10, _ = windfield(jnp.full(t.shape, -50.0), jnp.full(t.shape, 40.0), t)
+    np.testing.assert_allclose(np.asarray(u10), queries, atol=1e-3)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="the message does not say that the step may change there"
+)
+def test_data_that_end_one_step_after_a_jump_are_refused(tmp_path):
+    """At the end of the data, a change of step and a gap look the same."""
+    path = tmp_path / "wind.nc"
+    _write_wind(path, _at_hours(_hours((0, 90, 1), (90, 93, 3))))
+    with pytest.raises(
+        ValueError,
+        match=r"If the step changes there and the data end one step later, load "
+        r"a time window that ends before 2025-01-03T21:00",
+    ):
+        load_era5_windfield(path)
+
+
 @pytest.mark.parametrize(
     "minutes",
     [7, 10, 15, 20, 60, 180],
@@ -561,3 +632,20 @@ def test_missing_timestamps_are_counted(tmp_path, where):
     _write(path, times, LONS, {"u10": u10, "v10": u10})
     with pytest.raises(ValueError, match=f"1 of 6, the first at position {where}"):
         load_era5_windfield(path)
+
+
+@pytest.mark.xfail(strict=True, reason="the NaT message does not name the file")
+def test_missing_timestamps_name_the_file(tmp_path):
+    base = tmp_path / "era5_wind_atlantic_2024.nc"
+    _write_wind(base, _hourly("2024-12-31T00", 24))
+    second = tmp_path / "era5_wind_atlantic_2025_01.nc"
+    times = _hourly("2025-01-01T00", 24).astype("datetime64[ns]")
+    times[2] = np.datetime64("NaT")
+    u10 = np.zeros((24, 2, 2), np.float32)
+    _write(second, times, LONS, {"u10": u10, "v10": u10})
+    with pytest.raises(
+        ValueError,
+        match=r"missing timestamps \(NaT\): 1 of 24 in "
+        r".*era5_wind_atlantic_2025_01\.nc",
+    ):
+        load_era5_windfield(loadable_era5_paths(base))
