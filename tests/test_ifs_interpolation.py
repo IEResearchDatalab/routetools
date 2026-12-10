@@ -96,6 +96,39 @@ def test_linear_interpolation_matches_routing_default() -> None:
     np.testing.assert_allclose(result, expected, atol=1e-5)
 
 
+@pytest.mark.parametrize("method", ["linear", "cubic"])
+def test_angle_interpolation_crosses_zero(method: Literal["linear", "cubic"]) -> None:
+    """Angular fields interpolate 350 and 10 degrees as 0 degrees."""
+    source_hours = np.array([0.0, 6.0])
+    values = np.array([[[350.0]], [[10.0]]])
+    target_hours = np.array([3.0])
+
+    interpolate = {
+        "linear": interpolate_field_linear,
+        "cubic": interpolate_field_cubic,
+    }[method]
+    result = interpolate(
+        values,
+        source_hours,
+        target_hours,
+        is_angle=True,
+    )
+
+    assert abs((float(result[0, 0, 0]) + 180.0) % 360.0 - 180.0) < 1e-5
+
+
+def test_angle_interpolation_uses_zero_for_cancelled_phase() -> None:
+    """A cancelled sine/cosine pair returns the ERA5 zero-direction fallback."""
+    result = interpolate_field_linear(
+        np.array([[[90.0]], [[270.0]]]),
+        np.array([0.0, 6.0]),
+        np.array([3.0]),
+        is_angle=True,
+    )
+
+    np.testing.assert_allclose(result, 0.0, atol=1e-5)
+
+
 def test_forecast_interpolation_matches_routing_b_spline_with_missing_values() -> None:
     """Cubic results mask whole grid cells containing any missing source value."""
     source_hours = np.array([0.0, 6.0, 12.0, 18.0, 24.0])
@@ -226,6 +259,48 @@ def test_resample_contains_native_and_coarse_fields() -> None:
             fields[resolution_h][0][source_indices],
             u[source_indices],
             atol=1e-5,
+        )
+
+
+def test_wind_speed_direction_representation_interpolates_phase_as_angle() -> None:
+    """Speed/phase interpolation keeps phase circular and reconstructs U/V."""
+    hours = np.arange(0.0, 25.0, 3.0)
+    u = np.zeros((len(hours), 1, 1))
+    v = np.zeros_like(u)
+    u[0, 0, 0] = 10.0 * np.sin(np.deg2rad(350.0))
+    v[0, 0, 0] = 10.0 * np.cos(np.deg2rad(350.0))
+    u[-1, 0, 0] = 2.0 * np.sin(np.deg2rad(30.0))
+    v[-1, 0, 0] = 2.0 * np.cos(np.deg2rad(30.0))
+
+    fields = resample_wind_at_resolutions(
+        hours,
+        u,
+        v,
+        resolutions_h=(24.0, 3.0),
+        method="linear",
+        wind_representation="speed_direction",
+    )
+    interpolated_u, interpolated_v = fields[24.0]
+    native_u, native_v = fields[3.0]
+
+    np.testing.assert_allclose(
+        [interpolated_u[4, 0, 0], interpolated_v[4, 0, 0]],
+        [6.0 * np.sin(np.deg2rad(10.0)), 6.0 * np.cos(np.deg2rad(10.0))],
+        atol=1e-5,
+    )
+    np.testing.assert_array_equal(native_u, u)
+    np.testing.assert_array_equal(native_v, v)
+
+
+def test_wind_speed_direction_rejects_unknown_representation() -> None:
+    """Unsupported vector interpolation modes fail with a clear error."""
+    with pytest.raises(ValueError, match="wind_representation"):
+        resample_wind_at_resolutions(
+            np.array([0.0, 3.0]),
+            np.ones((2, 1, 1)),
+            np.ones((2, 1, 1)),
+            resolutions_h=(3.0,),
+            wind_representation="unknown",  # type: ignore[arg-type]
         )
 
 

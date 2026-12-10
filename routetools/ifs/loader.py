@@ -8,7 +8,13 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
-GRIB_VARIABLE_NAMES = {"10u": "u10", "10v": "v10", "swh": "swh"}
+GRIB_VARIABLE_NAMES = {
+    "10u": "u10",
+    "10v": "v10",
+    "swh": "swh",
+    "mwd": "mwd",
+    "mwp": "mwp",
+}
 
 
 def _is_grib_file(path: str | Path) -> bool:
@@ -99,47 +105,78 @@ def load_ensemble_wind(
 def load_ensemble_waves(
     path: str | Path,
     *,
+    variable_name: str = "swh",
     ensemble_member: int | None = None,
     lon_bounds: tuple[float, float] | None = None,
     lat_bounds: tuple[float, float] | None = None,
     max_hours: float = 144.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Load ensemble significant wave height and grid metadata from IFS data.
+    """Load an ensemble wave variable and grid metadata from IFS data.
 
     The ensemble members are averaged by default. A single member can instead
     be selected with ``ensemble_member``.
     """
+    variable_name = variable_name.lower()
+    if variable_name not in {"swh", "mwd", "mwp"}:
+        raise ValueError("IFS wave variable must be one of 'swh', 'mwd', or 'mwp'")
     if _is_grib_file(path):
         (
             retained_hours,
             lats,
             lons,
-            significant_wave_height,
+            wave_values,
         ) = _load_ensemble_variables(
             path,
-            ("swh",),
-            grib_short_names=("swh",),
+            (variable_name,),
+            grib_short_names=(variable_name,),
             ensemble_member=ensemble_member,
             lon_bounds=lon_bounds,
             lat_bounds=lat_bounds,
             max_hours=max_hours,
         )
-        return retained_hours, lats, lons, significant_wave_height
+        return retained_hours, lats, lons, wave_values
+
+    candidates = {
+        "swh": (
+            "significant_height_of_combined_wind_waves_and_swell",
+            "swh",
+            "SWH",
+        ),
+        "mwd": ("mean_wave_direction", "mwd", "MWD"),
+        "mwp": ("mean_wave_period", "mwp", "MWP"),
+    }[variable_name]
+    try:
+        ds = xr.open_dataset(path, engine="scipy")
+    except (OSError, TypeError, ValueError):
+        ds = xr.open_dataset(path, engine="netcdf4")
+    try:
+        variable_name_in_dataset = next(
+            (candidate for candidate in candidates if candidate in ds.data_vars),
+            None,
+        )
+        available_variables = sorted(ds.data_vars)
+    finally:
+        ds.close()
+    if variable_name_in_dataset is None:
+        raise KeyError(
+            f"IFS forecast file is missing wave variable {variable_name}; "
+            f"available variables: {available_variables}"
+        )
 
     (
         retained_hours,
         lats,
         lons,
-        significant_wave_height,
+        wave_values,
     ) = _load_ensemble_variables(
         path,
-        ("significant_height_of_combined_wind_waves_and_swell",),
+        (variable_name_in_dataset,),
         ensemble_member=ensemble_member,
         lon_bounds=lon_bounds,
         lat_bounds=lat_bounds,
         max_hours=max_hours,
     )
-    return retained_hours, lats, lons, significant_wave_height
+    return retained_hours, lats, lons, wave_values
 
 
 def _load_ensemble_variables(

@@ -72,6 +72,15 @@ def _parse_args() -> argparse.ArgumentParser:
         help="Variable name for wave field in GRIB file (default: swh).",
     )
     parser.add_argument(
+        "--wind-representation",
+        choices=("components", "speed_direction"),
+        default="components",
+        help=(
+            "Interpolate wind by U/V components (default) or by scalar speed "
+            "and north-referenced vector direction."
+        ),
+    )
+    parser.add_argument(
         "--data-root",
         type=Path,
         default=Path("/home/SHARED/weather-routing-data/ensambles"),
@@ -133,8 +142,6 @@ def _plot_error_distributions(
         12.0: "tab:orange",
         6.0: "tab:green",
     }
-    styles = {"linear": "--", "cubic": "-"}
-
     for axx, component_name in zip(axes.T, component_names, strict=True):
         error_samples: dict[tuple[str, float], np.ndarray] = {}
         for method in methods:
@@ -252,6 +259,7 @@ def main(argv: list[str] | None = None) -> None:
     if is_wave:
         hours, lats, lons, native_field = load_ensemble_waves(
             input_path,
+            variable_name=args.wave_variable,
             **load_options,
         )
         components_by_method = {
@@ -260,6 +268,7 @@ def main(argv: list[str] | None = None) -> None:
                     hours,
                     native_field,
                     method=method,
+                    is_angle=args.wave_variable == "mwd",
                 )
             }
             for method in interpolation_methods
@@ -291,6 +300,7 @@ def main(argv: list[str] | None = None) -> None:
                 u,
                 v,
                 method=method,
+                wind_representation=args.wind_representation,
             )
             for method in interpolation_methods
         }
@@ -311,7 +321,11 @@ def main(argv: list[str] | None = None) -> None:
         unit = "m/s"
         variable_label = "wind components"
         relative_error_title = "Vector RMSE relative to reference wind RMS"
-        default_stem = "ifs_interpolation"
+        default_stem = (
+            "ifs_interpolation"
+            if args.wind_representation == "components"
+            else f"ifs_interpolation_{args.wind_representation}"
+        )
 
     comparison_resolutions = (24.0, 12.0, 6.0)
     common_valid = np.ones_like(

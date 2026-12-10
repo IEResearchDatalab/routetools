@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.scipy.ndimage import map_coordinates
@@ -14,6 +15,19 @@ from routetools.ifs.loader import (
     load_ensemble_wind,
 )
 from routetools.interpolate import map_coordinates_cubic, prefilter_cubic
+
+
+@jax.jit
+def _unit_vector_components(
+    angle_deg: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return sine and cosine components, assigning NaN angles no direction."""
+    radians = jnp.deg2rad(angle_deg)
+    return (
+        jnp.nan_to_num(jnp.sin(radians), nan=0.0),
+        jnp.nan_to_num(jnp.cos(radians), nan=0.0),
+    )
+
 
 __all__ = [
     "NATIVE_FORECAST_RESOLUTION_H",
@@ -130,18 +144,48 @@ def interpolate_field_cubic(
     values: np.ndarray,
     source_hours: np.ndarray,
     target_hours: np.ndarray,
+    *,
+    is_angle: bool = False,
 ) -> np.ndarray:
-    """Interpolate fields with the routing's cubic B-spline implementation."""
-    return _interpolate_field(values, source_hours, target_hours, method="cubic")
+    """Interpolate fields with the routing's cubic B-spline implementation.
+
+    Parameters
+    ----------
+    is_angle : bool
+        Interpolate angular values through sine and cosine and return degrees
+        modulo 360.
+    """
+    return _interpolate_field(
+        values,
+        source_hours,
+        target_hours,
+        method="cubic",
+        is_angle=is_angle,
+    )
 
 
 def interpolate_field_linear(
     values: np.ndarray,
     source_hours: np.ndarray,
     target_hours: np.ndarray,
+    *,
+    is_angle: bool = False,
 ) -> np.ndarray:
-    """Interpolate fields with the routing's default linear map_coordinates."""
-    return _interpolate_field(values, source_hours, target_hours, method="linear")
+    """Interpolate fields with the routing's default linear map_coordinates.
+
+    Parameters
+    ----------
+    is_angle : bool
+        Interpolate angular values through sine and cosine and return degrees
+        modulo 360.
+    """
+    return _interpolate_field(
+        values,
+        source_hours,
+        target_hours,
+        method="linear",
+        is_angle=is_angle,
+    )
 
 
 def _interpolate_field(
@@ -150,6 +194,7 @@ def _interpolate_field(
     target_hours: np.ndarray,
     *,
     method: Literal["linear", "cubic"],
+    is_angle: bool,
 ) -> np.ndarray:
     if values.shape[0] != len(source_hours):
         raise ValueError("First values axis must match the source lead times")
@@ -190,20 +235,43 @@ def _interpolate_field(
         coordinates_np[1:] = np.tile(spatial_indices, (1, len(target_hours)))
         coordinates = jnp.asarray(coordinates_np)
 
-    if method == "cubic":
-        coefficients, npad = prefilter_cubic(values)
-        interpolated = map_coordinates_cubic(
-            coefficients,
-            coordinates,
-            npad=npad,
+    components = (
+        _unit_vector_components(jnp.asarray(values))
+        if is_angle
+        else (jnp.asarray(values),)
+    )
+
+    interpolated_components = []
+    for component in components:
+        if method == "cubic":
+            coefficients, npad = prefilter_cubic(np.asarray(component))
+            interpolated = map_coordinates_cubic(
+                coefficients,
+                coordinates,
+                npad=npad,
+            )
+        else:
+            interpolated = map_coordinates(
+                component,
+                tuple(coordinates[axis] for axis in range(values.ndim)),
+                order=1,
+                mode="nearest",
+            )
+        interpolated_components.append(interpolated)
+
+    if is_angle:
+        sin_angle, cos_angle = interpolated_components
+        nonzero_direction = ~(
+            sin_angle * sin_angle + cos_angle * cos_angle <= 1e-12
+        )
+        sin_angle = jnp.where(nonzero_direction, sin_angle, 0.0)
+        cos_angle = jnp.where(nonzero_direction, cos_angle, 1.0)
+        interpolated = jnp.mod(
+            jnp.rad2deg(jnp.arctan2(sin_angle, cos_angle)),
+            360.0,
         )
     else:
-        interpolated = map_coordinates(
-            jnp.asarray(values),
-            tuple(coordinates[axis] for axis in range(values.ndim)),
-            order=1,
-            mode="nearest",
-        )
+        interpolated = interpolated_components[0]
 
     result = np.asarray(interpolated).reshape((len(target_hours), *values.shape[1:]))
     return np.where(
@@ -241,8 +309,16 @@ def resample_field_at_resolutions(
     resolutions_h: tuple[float, ...] = SUPPORTED_INTERPOLATION_RESOLUTIONS_H,
     *,
     method: Literal["linear", "cubic"] = "cubic",
+    is_angle: bool = False,
 ) -> dict[float, np.ndarray]:
-    """Resample a scalar forecast field with routing interpolation."""
+    """Resample a scalar forecast field with routing interpolation.
+
+    Parameters
+    ----------
+    is_angle : bool
+        If ``True``, values are degrees and are interpolated through sine and
+        cosine before conversion back to modulo-360 degrees.
+    """
     interpolation = {
         "linear": interpolate_field_linear,
         "cubic": interpolate_field_cubic,
@@ -267,6 +343,7 @@ def resample_field_at_resolutions(
             values[::stride],
             source_hours,
             hours,
+            is_angle=is_angle,
         )
         fields[resolution_h] = np.where(
             spatial_valid[None, ...],
@@ -283,21 +360,72 @@ def resample_wind_at_resolutions(
     resolutions_h: tuple[float, ...] = SUPPORTED_INTERPOLATION_RESOLUTIONS_H,
     *,
     method: Literal["linear", "cubic"] = "cubic",
+    wind_representation: Literal["components", "speed_direction"] = "components",
 ) -> dict[float, tuple[np.ndarray, np.ndarray]]:
-    """Build U/V fields with routing linear or cubic interpolation."""
-    u_fields = resample_field_at_resolutions(
+    """Interpolate wind as U/V components or speed and direction.
+
+    Parameters
+    ----------
+    wind_representation : {"components", "speed_direction"}
+        ``"components"`` interpolates U and V independently. ``"speed_direction"``
+        interpolates scalar speed and vector phase separately, with phase in
+        degrees clockwise from north (0 north, 90 east), then reconstructs U/V.
+    """
+    if wind_representation == "components":
+        u_fields = resample_field_at_resolutions(
+            hours,
+            u,
+            resolutions_h,
+            method=method,
+        )
+        v_fields = resample_field_at_resolutions(
+            hours,
+            v,
+            resolutions_h,
+            method=method,
+        )
+        return {
+            resolution_h: (u_fields[resolution_h], v_fields[resolution_h])
+            for resolution_h in resolutions_h
+        }
+    if wind_representation != "speed_direction":
+        raise ValueError(
+            "wind_representation must be 'components' or 'speed_direction'"
+        )
+
+    u = np.asarray(u)
+    v = np.asarray(v)
+    if u.shape != v.shape:
+        raise ValueError("U and V wind components must have matching shapes")
+    speed = np.hypot(u, v)
+    direction = np.mod(np.degrees(np.arctan2(u, v)), 360.0)
+    speed_fields = resample_field_at_resolutions(
         hours,
-        u,
+        speed,
         resolutions_h,
         method=method,
     )
-    v_fields = resample_field_at_resolutions(
+    direction_fields = resample_field_at_resolutions(
         hours,
-        v,
+        direction,
         resolutions_h,
         method=method,
+        is_angle=True,
     )
-    return {
-        resolution_h: (u_fields[resolution_h], v_fields[resolution_h])
-        for resolution_h in resolutions_h
-    }
+
+    result = {}
+    spatial_valid = np.all(np.isfinite(u) & np.isfinite(v), axis=0)
+    for resolution_h in resolutions_h:
+        if resolution_h == NATIVE_FORECAST_RESOLUTION_H:
+            result[resolution_h] = (
+                np.where(spatial_valid[None, ...], u, np.nan),
+                np.where(spatial_valid[None, ...], v, np.nan),
+            )
+            continue
+        speed_at_resolution = speed_fields[resolution_h]
+        direction_radians = np.deg2rad(direction_fields[resolution_h])
+        result[resolution_h] = (
+            speed_at_resolution * np.sin(direction_radians),
+            speed_at_resolution * np.cos(direction_radians),
+        )
+    return result
