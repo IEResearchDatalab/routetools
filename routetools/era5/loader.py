@@ -15,6 +15,12 @@ The ``t`` coordinate represents *hours elapsed since a reference epoch*
 (typically the departure time).  The loader precomputes the mapping from
 absolute NetCDF timestamps to a ``[0, N_t)`` integer index so that
 interpolation via ``jax.scipy.ndimage.map_coordinates`` works correctly.
+Latitude and longitude must be uniform.  The time step may change, as it
+does with lead time in forecast files (for example 3-hourly, then
+6-hourly), and time is then mapped through the timestamps.  The loaders
+raise ``ValueError`` for data with gaps (a step more than twice as long as
+the steps next to it), missing timestamps, overlaps with different data,
+or files on different grids.
 """
 
 from __future__ import annotations
@@ -129,6 +135,12 @@ def _load_datasets(
         Keep every *temporal_stride*-th timestep.  ``1`` loads all
         timesteps (default); ``3`` loads every 3rd timestep, etc.
         Useful for reducing JIT constant-capture size on GPU.
+
+    Raises
+    ------
+    ValueError
+        If several files hold different variables, lie on different
+        latitude/longitude grids, or repeat a timestamp with different data.
     """
     if isinstance(paths, str | Path):
         ds = _normalize_time_coord(_load_dataset(paths))
@@ -137,10 +149,19 @@ def _load_datasets(
         if len(datasets) == 1:
             ds = datasets[0]
         else:
+            names = [str(p) for p in paths]
             time_name = _get_coord_name(datasets[0], ["valid_time", "time"])
-            ds = xr.concat(datasets, dim=time_name)
+            _check_no_missing_times(datasets, names, time_name)
+            # Files must hold the same variables on the same grid: an outer
+            # join would pad the missing parts with NaN (read as calm sea).
+            datasets = _match_files(datasets, names)
+            sources = [
+                (n, d[time_name].values) for n, d in zip(names, datasets, strict=True)
+            ]
+            ds = xr.concat(datasets, dim=time_name, join="exact")
             # Ensure monotonic time after concatenation
             ds = ds.sortby(time_name)
+            ds = _drop_duplicate_times(ds, time_name, sources)
 
     if temporal_stride > 1:
         time_name = _get_coord_name(ds, ["valid_time", "time"])
@@ -152,6 +173,279 @@ def _load_datasets(
         )
 
     return ds
+
+
+def _match_files(datasets: list[xr.Dataset], names: list[str]) -> list[xr.Dataset]:
+    """Check that ERA5 files can be concatenated along time as they are.
+
+    Every file must hold the same data variables and lie on the same
+    latitude/longitude grid as the first one.  A file whose latitude or
+    longitude runs in the opposite order is reversed to match.
+
+    Raises
+    ------
+    ValueError
+        Naming the first file that differs from the first one.
+    """
+    first, first_name = datasets[0], names[0]
+    variables = sorted(first.data_vars)
+    axes = [
+        _get_coord_name(first, ["latitude", "lat"]),
+        _get_coord_name(first, ["longitude", "lon"]),
+    ]
+    matched = [first]
+    for ds, name in zip(datasets[1:], names[1:], strict=True):
+        if sorted(ds.data_vars) != variables:
+            raise ValueError(
+                f"ERA5 file {name} holds variables {sorted(ds.data_vars)}, but "
+                f"{first_name} holds {variables}; files with different variable "
+                "names (for example from the CDS and from GCS) cannot be mixed"
+            )
+        for axis in axes:
+            if axis not in ds.coords:
+                raise ValueError(f"ERA5 file {name} has no {axis!r} coordinate")
+            values, reference = ds[axis].values, first[axis].values
+            if np.array_equal(values, reference):
+                continue
+            if np.array_equal(values[::-1], reference):
+                ds = ds.isel({axis: slice(None, None, -1)})
+                continue
+            raise ValueError(
+                f"ERA5 file {name} is not on the same {axis} grid as "
+                f"{first_name}; files on different grids cannot be mixed"
+            )
+        matched.append(ds)
+    return matched
+
+
+def _drop_duplicate_times(
+    ds: xr.Dataset,
+    time_name: str,
+    sources: list[tuple[str, np.ndarray]] | None = None,
+) -> xr.Dataset:
+    """Drop repeated timestamps whose data match the first occurrence.
+
+    Overlapping files (for example ``*_2025_01.nc`` and ``*_2025_01-02.nc``)
+    repeat timestamps after concatenation.  Repeats that hold the same data
+    are dropped; repeats with different data raise ``ValueError``, since
+    there is no way to tell which file is right.  *sources* (file name and
+    time values per file) only serves to name the files in that error.
+    """
+    times = ds[time_name].values
+    _, first = np.unique(times, return_index=True)
+    if len(first) == len(times):
+        return ds
+    keep = np.zeros(len(times), dtype=bool)
+    keep[first] = True
+    kept = ds.isel({time_name: np.flatnonzero(keep)})
+    # Compare the data only: other coordinates, such as the ``expver`` of
+    # CDS files (preliminary ERA5T data later replaced by final data), may
+    # differ between files that hold the same values.
+    repeated = ds.isel({time_name: np.flatnonzero(~keep)}).reset_coords(drop=True)
+    originals = kept.sel({time_name: repeated[time_name].values}).reset_coords(
+        drop=True
+    )
+    if not repeated.equals(originals):
+        same = (repeated == originals) | (repeated.isnull() & originals.isnull())
+        dims = [d for d in repeated.dims if d != time_name]
+        differs = ~same.to_array().all(dim=["variable", *dims]).values
+        conflicting = np.unique(repeated[time_name].values[differs])
+        if conflicting.size == 0:
+            conflicting = np.unique(repeated[time_name].values)
+        first_time = np.datetime_as_string(conflicting[0], unit="m")
+        files = [n for n, t in (sources or []) if np.isin(conflicting[0], t)]
+        raise ValueError(
+            f"ERA5 files repeat {len(conflicting)} timestamp(s) with different "
+            f"data, first {first_time} in {files or 'several files'}; "
+            "keep only one file for each period"
+        )
+    logger.info(
+        "Dropped %d repeated timestamp(s) with identical data", int((~keep).sum())
+    )
+    return kept
+
+
+def _check_uniform_axis(values: np.ndarray, name: str, unit: str = "") -> None:
+    """Raise ``ValueError`` unless *values* increase by a constant step.
+
+    The field closures map latitude and longitude to a grid index as
+    ``(x - x0) / step``, with the step taken from the first two values,
+    which is only right on a uniform axis.  A gap, a repeated or unsorted
+    value, or a change of step would silently return data from the wrong
+    place.  Each value must lie within 5% of a step of its place on the
+    regular axis.
+    """
+    if len(values) < 2:
+        return
+
+    def at(i: int) -> str:
+        return f"{values[i]:g}"
+
+    what = "place"
+    steps = np.diff(values)
+    backwards = np.flatnonzero(steps <= 0)
+    if backwards.size:
+        i = int(backwards[0])
+        hint = {
+            "longitude": "Check for longitudes that wrap around the antimeridian.",
+        }.get(name, "Check the data files.")
+        raise ValueError(
+            f"ERA5 {name} axis is not increasing: {at(i)} is followed by "
+            f"{at(i + 1)}. {hint}"
+        )
+    step = steps[0]
+    offset = np.abs(values - (values[0] + step * np.arange(len(values))))
+    bad = np.flatnonzero(offset > 0.05 * step)
+    if bad.size:
+        i = int(bad[0]) - 1
+        if abs(steps[i] - step) <= 0.05 * step:
+            # Every step is close to the first, but the axis drifts away from
+            # the regular one (for example float32 coordinates finer than
+            # 0.25 degree).
+            raise ValueError(
+                f"ERA5 {name} axis is not uniform: it drifts from the regular "
+                f"axis of its first step ({step:g}{unit}), and {at(i + 1)} lies "
+                f"{offset[i + 1] / step:.2f} step(s) off. The loader maps {name} "
+                f"with that step, so it would return data from the wrong {what}."
+            )
+        raise ValueError(
+            f"ERA5 {name} axis is not uniform: the first step is {step:g}{unit}, "
+            f"but {at(i)} is followed by {at(i + 1)}, {steps[i]:g}{unit} "
+            f"later. The loader maps {name} with a constant step, so a gap, an "
+            f"overlap or a change of step would return data from the wrong "
+            f"{what}. Check the data files."
+        )
+
+
+# A step longer than twice each step next to it, by more than this (one
+# second), is read as a gap.
+_TIME_GAP_TOLERANCE_H = 1.0 / 3600.0
+
+
+def _check_no_missing_times(
+    datasets: Sequence[xr.Dataset], names: Sequence[str], time_name: str
+) -> None:
+    """Raise ``ValueError`` naming the first file with a missing timestamp."""
+    for name, ds in zip(names, datasets, strict=True):
+        times = ds[time_name].values
+        if not np.issubdtype(times.dtype, np.datetime64):
+            continue
+        missing = int(np.isnat(times).sum())
+        if missing:
+            raise ValueError(
+                f"ERA5 time axis has missing timestamps (NaT): {missing} of "
+                f"{len(times)} in {name}. Check the data files."
+            )
+
+
+def _outer_time_steps(full: xr.Dataset, window: xr.Dataset) -> tuple[float, float]:
+    """Return the steps just outside *window*, a time window of *full*.
+
+    The hours from the timestamp before the window to its first one, and
+    from its last one to the timestamp after it; ``0.0`` where the window
+    reaches the end of the data, or if the data are not sorted.
+    ``_check_time_axis`` compares the steps at the ends of the window with
+    them.
+    """
+    name = _get_coord_name(full, ["time", "valid_time"])
+    times = full[name].values
+    inside = window[name].values
+    if (
+        inside.size == 0
+        or inside.size == times.size
+        or not np.all(times[1:] > times[:-1])
+    ):
+        return 0.0, 0.0
+    hour = np.timedelta64(1, "h")
+    first = int(np.searchsorted(times, inside[0]))
+    last = int(np.searchsorted(times, inside[-1]))
+    before = float((inside[0] - times[first - 1]) / hour) if first > 0 else 0.0
+    after = (
+        float((times[last + 1] - inside[-1]) / hour) if last + 1 < times.size else 0.0
+    )
+    return (
+        before if np.isfinite(before) and before > 0 else 0.0,
+        after if np.isfinite(after) and after > 0 else 0.0,
+    )
+
+
+def _check_time_axis(
+    times_hours: np.ndarray,
+    times: np.ndarray,
+    outer_steps_h: tuple[float, float] = (0.0, 0.0),
+) -> None:
+    """Raise ``ValueError`` unless the time axis can be interpolated.
+
+    The timestamps must be valid (no NaT) and strictly increasing.  The step
+    may change: forecast files are often 3-hourly up to some lead time and
+    6-hourly after it, and the field closures map time through the
+    timestamps when the step changes.  A single step more than twice as long
+    as each step next to it is a gap, such as a missing month between hourly
+    files, and is refused: the loader would interpolate across it.
+
+    At the ends of a time window, *outer_steps_h* gives the steps just
+    outside it (``0.0`` where the data end), so a window cut one step after
+    a change of step loads.  At the ends of the data, a step has one
+    neighbour, and a change of step there looks like a gap: it is refused,
+    and the message says so.  Not caught: one missing timestamp (a step
+    twice as long as its neighbours), a gap, a lone timestamp, then another
+    gap, and the step of data with only two timestamps.
+
+    *times_hours* are the timestamps in hours since the first one, and
+    *times* the timestamps themselves, used in the messages.
+    """
+    if np.issubdtype(times.dtype, np.datetime64):
+        missing = np.flatnonzero(np.isnat(times))
+    else:
+        missing = np.flatnonzero(~np.isfinite(times_hours))
+    if missing.size:
+        raise ValueError(
+            f"ERA5 time axis has missing timestamps (NaT): {missing.size} of "
+            f"{len(times)}, the first at position {int(missing[0])}. "
+            "Check the data files."
+        )
+    if len(times_hours) < 2:
+        return
+
+    def at(i: int) -> str:
+        return str(np.datetime_as_string(times[i], unit="m"))
+
+    steps = np.diff(times_hours)
+    backwards = np.flatnonzero(steps <= 0)
+    if backwards.size:
+        i = int(backwards[0])
+        raise ValueError(
+            f"ERA5 time axis is not increasing: {at(i)} is followed by "
+            f"{at(i + 1)}. Check the data files for overlaps."
+        )
+    before = np.concatenate([[outer_steps_h[0]], steps[:-1]])
+    after = np.concatenate([steps[1:], [outer_steps_h[1]]])
+    nearest = np.maximum(before, after)
+    gaps = np.flatnonzero(
+        (nearest > 0) & (steps > 2.0 * nearest + _TIME_GAP_TOLERANCE_H)
+    )
+    if gaps.size:
+        i = int(gaps[0])
+        neighbours = [f"{x:g} h" for x in (before[i], after[i]) if x > 0]
+        if after[i] == 0:
+            hint = (
+                " If the step changes there and the data end one step later, "
+                f"load a time window that ends before {at(i + 1)}."
+            )
+        elif before[i] == 0:
+            hint = (
+                " If the step changes there and the data start one step "
+                f"earlier, load a time window that starts after {at(i)}."
+            )
+        else:
+            hint = ""
+        raise ValueError(
+            f"ERA5 time axis has a gap: {at(i)} is followed by {at(i + 1)}, "
+            f"{steps[i]:g} h later, more than twice the "
+            f"{'steps' if len(neighbours) > 1 else 'step'} next to it "
+            f"({' and '.join(neighbours)}). The loader would interpolate "
+            f"across the missing data. Check the data files.{hint}"
+        )
 
 
 def _get_coord_name(ds: xr.Dataset, candidates: list[str]) -> str:
@@ -193,16 +487,27 @@ def _slice_dataset_time(
 def _prepare_grid(
     ds: xr.Dataset,
     departure_time: datetime | str | np.datetime64 | None = None,
+    outer_time_steps_h: tuple[float, float] = (0.0, 0.0),
 ) -> dict:
     """Extract grid metadata and convert to JAX arrays.
 
     Returns a dict with keys:
         - ``lat``: 1-D numpy array of latitudes  (ascending)
         - ``lon``: 1-D numpy array of longitudes (ascending)
+        - ``times_hours``: 1-D numpy array of the timestamps, in hours since
+          the first one
         - ``begin``: ``jnp.array([t0, lat0, lon0])`` — grid origin
-        - ``spacing``: ``jnp.array([dt, dlat, dlon])`` — grid step sizes
+        - ``spacing``: ``jnp.array([dt, dlat, dlon])`` — grid step sizes;
+          ``dt`` is the first time step, and the closures map time through
+          ``times_hours`` when the step changes
         - ``departure_offset_h``: hours from first NetCDF timestamp to
           *departure_time* (0 if *departure_time* is ``None``).
+
+    Raises ``ValueError`` if the latitude or longitude axis is not
+    increasing and uniform, or if the time axis has missing timestamps, is
+    not increasing, or has a gap (see ``_check_time_axis``).  If *ds* is a
+    time window of longer data, *outer_time_steps_h* are the steps just
+    outside it (``_outer_time_steps``).
     """
     lat_name = _get_coord_name(ds, ["latitude", "lat"])
     lon_name = _get_coord_name(ds, ["longitude", "lon"])
@@ -239,6 +544,12 @@ def _prepare_grid(
     dt = float(times_hours[1] - times_hours[0]) if len(times_hours) > 1 else 1.0
     dlat = float(lats[1] - lats[0]) if len(lats) > 1 else 1.0
     dlon = float(lons[1] - lons[0]) if len(lons) > 1 else 1.0
+
+    # The closures assume uniform latitude and longitude axes
+    # (index = (x - x0) / step); the time step may change.
+    _check_time_axis(times_hours, times, outer_time_steps_h)
+    _check_uniform_axis(lats, "latitude", " deg")
+    _check_uniform_axis(lons, "longitude", " deg")
 
     begin = jnp.array([times_hours[0], lats[0], lons[0]], dtype=jnp.float32)[None, :]
     spacing = jnp.array([dt, dlat, dlon], dtype=jnp.float32)[None, :]
@@ -316,6 +627,7 @@ def _build_field_closure(
     mode: str = "nearest",
     add_time_variant_attr: bool = False,
     b_is_angle: bool = False,
+    timestamps: np.ndarray | None = None,
 ) -> Callable[
     [jnp.ndarray, jnp.ndarray, jnp.ndarray],
     tuple[jnp.ndarray, jnp.ndarray],
@@ -350,6 +662,20 @@ def _build_field_closure(
         ``order=3`` the B-spline prefilter spreads the land zeros beyond one
         cell, and inside land the direction is arbitrary (Hs is about 0
         there).  A NaN query point gives NaN, as for ``data_a``.
+    timestamps : np.ndarray, optional
+        The time coordinates of the data, in hours since the first one
+        (``times_hours`` from ``_prepare_grid``).  If the step between them
+        changes, as in forecast files (3-hourly, then 6-hourly), time is
+        mapped to a fractional index through them, piecewise linearly,
+        instead of with the constant step in *spacing*; outside the data the
+        index is clamped to the first or last timestamp.  With ``order=3``
+        the B-spline is then fitted over the index, not over time: it goes
+        through the samples, but near a change of step it is not the cubic
+        spline in time (on data linear in time it is off by up to about
+        0.26 h for 3-hourly then 6-hourly data, and 0.43 h for hourly then
+        6-hourly data, and its time derivative jumps).  On a
+        uniform axis (steps equal within 1e-9 h), or if omitted, the
+        constant step is used.
 
     Returns
     -------
@@ -358,6 +684,17 @@ def _build_field_closure(
     """
     dep_offset = jnp.float32(departure_offset_h)
     use_cubic = order >= 3
+
+    # Forecast files change step with lead time.  Map time through the
+    # timestamps then; keep the constant step otherwise (ERA5 reanalysis), so
+    # that uniform data give the same values as before.
+    time_coords = None
+    if timestamps is not None:
+        timestamp_values = np.asarray(timestamps, dtype=np.float64)
+        time_steps = np.diff(timestamp_values)
+        if time_steps.size and np.ptp(time_steps) > 1e-9:
+            time_coords = jnp.asarray(timestamp_values, dtype=jnp.float32)
+            time_indices = jnp.arange(time_coords.shape[0], dtype=jnp.float32)
 
     if b_is_angle:
         components = [data_a, *_unit_vector_components(data_b)]
@@ -423,6 +760,8 @@ def _build_field_closure(
 
         # Normalise to grid indices
         coords = (x - begin) / spacing  # shape (N, 3)
+        if time_coords is not None:
+            coords = coords.at[:, 0].set(jnp.interp(ts_full, time_coords, time_indices))
 
         # Interpolate
         if use_cubic:
@@ -525,11 +864,8 @@ def load_era5_windfield(
     Callable
         ``(lon, lat, t) -> (u10, v10)`` with ``.is_time_variant = True``.
     """
-    ds = _slice_dataset_time(
-        _load_datasets(path, temporal_stride=temporal_stride),
-        time_start=time_start,
-        time_end=time_end,
-    )
+    full = _load_datasets(path, temporal_stride=temporal_stride)
+    ds = _slice_dataset_time(full, time_start=time_start, time_end=time_end)
 
     # Auto-detect variable names
     if u_var is None:
@@ -555,7 +891,7 @@ def load_era5_windfield(
                 f"Available: {list(ds.data_vars)}"
             )
 
-    grid = _prepare_grid(ds, departure_time)
+    grid = _prepare_grid(ds, departure_time, _outer_time_steps(full, ds))
 
     # Warn if the dataset does not cover the full voyage
     if voyage_hours is not None:
@@ -604,6 +940,7 @@ def load_era5_windfield(
         order=order,
         mode="nearest",
         add_time_variant_attr=True,
+        timestamps=grid["times_hours"],
     )
 
 
@@ -694,11 +1031,8 @@ def load_era5_wavefield(
     Callable
         ``(lon, lat, t) -> (hs, mwd)``.
     """
-    ds = _slice_dataset_time(
-        _load_datasets(path, temporal_stride=temporal_stride),
-        time_start=time_start,
-        time_end=time_end,
-    )
+    full = _load_datasets(path, temporal_stride=temporal_stride)
+    ds = _slice_dataset_time(full, time_start=time_start, time_end=time_end)
 
     # Auto-detect variable names
     if hs_var is None:
@@ -730,7 +1064,7 @@ def load_era5_wavefield(
                 f"Available: {list(ds.data_vars)}"
             )
 
-    grid = _prepare_grid(ds, departure_time)
+    grid = _prepare_grid(ds, departure_time, _outer_time_steps(full, ds))
 
     # Warn if the dataset does not cover the full voyage
     if voyage_hours is not None:
@@ -784,6 +1118,7 @@ def load_era5_wavefield(
         mode="nearest",
         add_time_variant_attr=False,
         b_is_angle=True,
+        timestamps=grid["times_hours"],
     )
 
 
