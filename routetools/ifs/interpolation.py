@@ -213,6 +213,7 @@ def _interpolate_field(
 
     values = np.asarray(values, dtype=np.float32)
     spatial_valid = np.all(np.isfinite(values), axis=0)
+    angle_values = values
     values = np.nan_to_num(values, nan=0.0)
     values = np.where(np.asarray(spatial_valid)[None, ...], values, 0.0)
 
@@ -235,11 +236,17 @@ def _interpolate_field(
         coordinates_np[1:] = np.tile(spatial_indices, (1, len(target_hours)))
         coordinates = jnp.asarray(coordinates_np)
 
-    components = (
-        _unit_vector_components(jnp.asarray(values))
-        if is_angle
-        else (jnp.asarray(values),)
-    )
+    if is_angle:
+        components = tuple(
+            jnp.where(
+                np.asarray(spatial_valid)[None, ...],
+                component,
+                0.0,
+            )
+            for component in _unit_vector_components(jnp.asarray(angle_values))
+        )
+    else:
+        components = (jnp.asarray(values),)
 
     interpolated_components = []
     for component in components:
@@ -370,6 +377,8 @@ def resample_wind_at_resolutions(
         ``"components"`` interpolates U and V independently. ``"speed_direction"``
         interpolates scalar speed and vector phase separately, with phase in
         degrees clockwise from north (0 north, 90 east), then reconstructs U/V.
+        The phase is undefined for a zero vector and the reconstructed vector
+        is set to zero when sine/cosine interpolation cancels exactly.
     """
     if wind_representation == "components":
         u_fields = resample_field_at_resolutions(
@@ -398,19 +407,25 @@ def resample_wind_at_resolutions(
     if u.shape != v.shape:
         raise ValueError("U and V wind components must have matching shapes")
     speed = np.hypot(u, v)
-    direction = np.mod(np.degrees(np.arctan2(u, v)), 360.0)
+    phase_sine = np.divide(u, speed, out=np.zeros_like(speed), where=speed > 0.0)
+    phase_cosine = np.divide(v, speed, out=np.zeros_like(speed), where=speed > 0.0)
     speed_fields = resample_field_at_resolutions(
         hours,
         speed,
         resolutions_h,
         method=method,
     )
-    direction_fields = resample_field_at_resolutions(
+    phase_sine_fields = resample_field_at_resolutions(
         hours,
-        direction,
+        phase_sine,
         resolutions_h,
         method=method,
-        is_angle=True,
+    )
+    phase_cosine_fields = resample_field_at_resolutions(
+        hours,
+        phase_cosine,
+        resolutions_h,
+        method=method,
     )
 
     result = {}
@@ -423,9 +438,28 @@ def resample_wind_at_resolutions(
             )
             continue
         speed_at_resolution = speed_fields[resolution_h]
-        direction_radians = np.deg2rad(direction_fields[resolution_h])
+        sine_at_resolution = phase_sine_fields[resolution_h]
+        cosine_at_resolution = phase_cosine_fields[resolution_h]
+        phase_norm = np.hypot(sine_at_resolution, cosine_at_resolution)
+        has_phase = phase_norm > 1e-6
         result[resolution_h] = (
-            speed_at_resolution * np.sin(direction_radians),
-            speed_at_resolution * np.cos(direction_radians),
+            np.where(
+                has_phase,
+                speed_at_resolution * sine_at_resolution / np.where(
+                    has_phase,
+                    phase_norm,
+                    1.0,
+                ),
+                0.0,
+            ),
+            np.where(
+                has_phase,
+                speed_at_resolution * cosine_at_resolution / np.where(
+                    has_phase,
+                    phase_norm,
+                    1.0,
+                ),
+                0.0,
+            ),
         )
     return result

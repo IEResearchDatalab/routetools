@@ -292,6 +292,26 @@ def test_wind_speed_direction_representation_interpolates_phase_as_angle() -> No
     np.testing.assert_array_equal(native_v, v)
 
 
+def test_wind_speed_direction_cancelling_phase_returns_zero_vector() -> None:
+    """Opposing phases cancel instead of assigning the wind an arbitrary angle."""
+    hours = np.arange(0.0, 25.0, 3.0)
+    u = np.zeros((len(hours), 1, 1))
+    v = np.ones_like(u)
+    v[-1, 0, 0] = -1.0
+
+    fields = resample_wind_at_resolutions(
+        hours,
+        u,
+        v,
+        resolutions_h=(24.0,),
+        method="linear",
+        wind_representation="speed_direction",
+    )
+
+    np.testing.assert_allclose(fields[24.0][0][4, 0, 0], 0.0, atol=1e-5)
+    np.testing.assert_allclose(fields[24.0][1][4, 0, 0], 0.0, atol=1e-5)
+
+
 def test_wind_speed_direction_rejects_unknown_representation() -> None:
     """Unsupported vector interpolation modes fail with a clear error."""
     with pytest.raises(ValueError, match="wind_representation"):
