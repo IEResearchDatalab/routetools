@@ -922,7 +922,9 @@ def optimize_fms(
     dst : jnp.ndarray | None, optional
         Destination point, by default None
     curve : jnp.ndarray | None, optional
-        Curve to optimize, shape L x 2, by default None
+        Curve to optimize, shape L x 2, by default None.  In longitude and
+        latitude it must be continuous across the antimeridian (see
+        :func:`routetools._cost.haversine.unwrap_curve_longitudes`).
     land : Land | None, optional
         Land mask used to reject updates that move waypoints onto land.
         By default None.

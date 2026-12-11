@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 
-from routetools._cost.haversine import curve_distance_nm, waypoint_times_uniform
+from routetools._cost.haversine import (
+    curve_distance_nm,
+    unwrap_curve_longitudes,
+    waypoint_times_uniform,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -323,12 +327,27 @@ def write_file_b(
     -------
     Path
         The written path.
+
+    Notes
+    -----
+    Every track is written in the form of the runner's routes: longitudes
+    continuous across the antimeridian, the first one in ``[-180, 180)``
+    (see :func:`routetools._cost.haversine.unwrap_curve_longitudes`).
+    Atlantic tracks then lie in ``[-180, 0]`` and Pacific ones run from
+    about 140 to 240, the longitude forms of the ERA5 files (Atlantic -80
+    to 10, Pacific 120 to 240), so an evaluator that compares longitudes
+    with its grid (the Codabench scorer) reads every File B the same way.
+    The runner's routes are already in this form and are written unchanged;
+    a track in another form (``[-180, 180]`` across the antimeridian, or
+    ``[0, 360)`` in the Atlantic) is moved by multiples of 360 degrees.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     L = curve.shape[0]
     if len(times) != L:
         raise ValueError(f"Expected {L} times, got {len(times)}")
+
+    curve = unwrap_curve_longitudes(curve)
 
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=_FILE_B_COLUMNS)

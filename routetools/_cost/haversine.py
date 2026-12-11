@@ -4,6 +4,7 @@ import math
 from datetime import datetime, timedelta
 
 import jax.numpy as jnp
+import numpy as np
 
 EARTH_RADIUS = 6371000  # in meters, globe mean radius
 NAUTICAL_MILE_METERS = 1852.0
@@ -29,14 +30,82 @@ def haversine_meters_components(
     lat2: jnp.ndarray,
     lon2: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Great-circle distance in meters between two points given in degrees."""
+    """East and north components in meters between two points in degrees.
+
+    The longitude difference is wrapped to ``[-180, 180]`` degrees, so a
+    segment that crosses the antimeridian (for example from 179.5 to -179.5)
+    is measured the short way round.  Inside that range the wrapped
+    difference equals the raw one and its gradient is 1.
+    """
     # Convert from degrees to radians
     phi1, phi2 = jnp.radians(lat1), jnp.radians(lat2)
     lambda1, lambda2 = jnp.radians(lon1), jnp.radians(lon2)
+    dlambda = lambda2 - lambda1
+    # Wrap to [-pi, pi]; round() is 0 (and the gradient 1) inside that range
+    dlambda = dlambda - 2.0 * jnp.pi * jnp.round(dlambda / (2.0 * jnp.pi))
     # Compute components in meters
     dy = EARTH_RADIUS * (phi2 - phi1)
-    dx = EARTH_RADIUS * (lambda2 - lambda1) * jnp.cos((phi1 + phi2) / 2)
+    dx = EARTH_RADIUS * dlambda * jnp.cos((phi1 + phi2) / 2)
     return dx, dy
+
+
+def unwrap_curve_longitudes[C: (np.ndarray, jnp.ndarray)](curve: C) -> C:
+    """Return *curve* with longitudes continuous across the antimeridian.
+
+    Tracks written in ``[-180, 180]`` jump by about 360 degrees where they
+    cross the antimeridian.  Each such jump is removed by adding a multiple
+    of 360 degrees to the rest of the track.  The whole track is then moved
+    by a multiple of 360 degrees so that its first waypoint lies in
+    ``[-180, 180)``: the form of the runner's routes (Atlantic in
+    ``[-180, 0]``, Pacific from 140 to 239) and of the land masks.  A track
+    already in that form is returned unchanged (the same object), as are
+    tracks with non-finite longitudes.
+
+    Every JAX cost function (``cost_function``, ``cost_function_rise``
+    and the weather penalties) samples the vector, wind or wave field at the
+    midpoint of the raw longitudes, so a curve in longitude and latitude
+    passed to them, or to CMA-ES or FMS, must be continuous: unwrap it with
+    this function first.  It runs on the host, so it cannot be called under
+    ``jax.jit``.
+
+    Parameters
+    ----------
+    curve : np.ndarray or jnp.ndarray
+        Waypoints with shape ``(L, 2)`` in ``(lon, lat)`` degrees.
+
+    Returns
+    -------
+    np.ndarray or jnp.ndarray
+        The same waypoints with continuous longitudes, of the same array
+        type and dtype as *curve*.
+
+    Raises
+    ------
+    ValueError
+        If *curve* is not a single track of shape ``(L, 2)``.
+    """
+    if curve.ndim != 2 or curve.shape[1] != 2:
+        raise ValueError(
+            f"curve must have shape (L, 2), got {tuple(curve.shape)}; "
+            "unwrap a batch one route at a time"
+        )
+    lon = np.asarray(curve[:, 0])
+    if lon.size == 0 or not np.all(np.isfinite(lon)):
+        return curve
+    unwrapped = np.unwrap(lon, period=360.0)
+    shift = 360.0 * np.floor((float(lon[0]) + 180.0) / 360.0)
+    # Moving by a multiple of 360 degrees is exact wherever a longitude gets
+    # no larger in magnitude (all SWOPP3 tracks); elsewhere it rounds to the
+    # nearest float (in float32 by up to 2**-16, about 1.5e-5 degrees, below
+    # 512).  In float32, np.unwrap can round in the same way.
+    unwrapped = (unwrapped - shift).astype(lon.dtype)
+    if np.array_equal(unwrapped, lon):
+        return curve
+    if isinstance(curve, np.ndarray):
+        result = curve.copy()
+        result[:, 0] = unwrapped
+        return result
+    return curve.at[:, 0].set(unwrapped)
 
 
 def haversine_distance_from_curve(curve: jnp.ndarray) -> jnp.ndarray:
