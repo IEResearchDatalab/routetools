@@ -93,6 +93,8 @@ def run_param_configuration(
         {
             "cost_cmaes": cost_cmaes,
             "comp_time_cmaes": dict_cmaes["comp_time"],
+            "compile_time_cmaes": dict_cmaes["compile_time"],
+            "run_time_cmaes": dict_cmaes["run_time"],
             "niter_cmaes": dict_cmaes["niter"],
             "curve_cmaes": curve.tolist(),
         }
@@ -136,6 +138,8 @@ def run_param_configuration(
         {
             "cost_fms": cost_fms,  # FMS returns a list of costs
             "comp_time_fms": dict_fms["comp_time"],
+            "compile_time_fms": dict_fms["compile_time"],
+            "run_time_fms": dict_fms["run_time"],
             "niter_fms": dict_fms["niter"],
             "curve_fms": curve_fms.tolist(),
         }
@@ -228,6 +232,10 @@ def build_dataframe(
 
     # Total computation time
     df["comp_time"] = df["comp_time_cmaes"] + df["comp_time_fms"]
+    # Its compilation and the rest; the tables and figures use comp_time
+    for part in ("compile_time", "run_time"):
+        if f"{part}_cmaes" in df.columns and f"{part}_fms" in df.columns:
+            df[part] = df[f"{part}_cmaes"] + df[f"{part}_fms"]
 
     # FMS gains w.r.t. CMA-ES
     df["gain_fms"] = 100 * ((df["cost_cmaes"] - df["cost_fms"]) / df["cost_cmaes"])
