@@ -166,7 +166,7 @@ def _plot_error_distributions(
             error_max += padding
         bins = np.logspace(np.log10(error_min), np.log10(error_max), 121)
 
-        for method , ax in zip(methods, axx, strict=True):
+        for method, ax in zip(methods, axx, strict=True):
             for resolution_h in resolutions_h:
                 errors = error_samples[(method, resolution_h)]
                 bias = float(np.mean(errors))
@@ -195,7 +195,7 @@ def _plot_error_distributions(
             ax.set_title(title)
             ax.grid(alpha=0.25)
             ax.legend(fontsize="small")
-            ax.plot(bins, bins**(-2), color = "red")
+            ax.plot(bins, bins ** (-2), color="red")
             ax.loglog()
 
     total_samples = int(sum(samples.size for samples in error_samples.values()))

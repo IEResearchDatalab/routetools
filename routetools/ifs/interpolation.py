@@ -268,9 +268,7 @@ def _interpolate_field(
 
     if is_angle:
         sin_angle, cos_angle = interpolated_components
-        nonzero_direction = ~(
-            sin_angle * sin_angle + cos_angle * cos_angle <= 1e-12
-        )
+        nonzero_direction = ~(sin_angle * sin_angle + cos_angle * cos_angle <= 1e-12)
         sin_angle = jnp.where(nonzero_direction, sin_angle, 0.0)
         cos_angle = jnp.where(nonzero_direction, cos_angle, 1.0)
         interpolated = jnp.mod(
@@ -445,7 +443,9 @@ def resample_wind_at_resolutions(
         result[resolution_h] = (
             np.where(
                 has_phase,
-                speed_at_resolution * sine_at_resolution / np.where(
+                speed_at_resolution
+                * sine_at_resolution
+                / np.where(
                     has_phase,
                     phase_norm,
                     1.0,
@@ -454,7 +454,9 @@ def resample_wind_at_resolutions(
             ),
             np.where(
                 has_phase,
-                speed_at_resolution * cosine_at_resolution / np.where(
+                speed_at_resolution
+                * cosine_at_resolution
+                / np.where(
                     has_phase,
                     phase_norm,
                     1.0,

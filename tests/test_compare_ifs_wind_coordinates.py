@@ -9,10 +9,7 @@ import numpy as np
 import pytest
 
 _DEMO_PATH = (
-    Path(__file__).parents[1]
-    / "scripts"
-    / "demos"
-    / "compare_ifs_wind_coordinates.py"
+    Path(__file__).parents[1] / "scripts" / "demos" / "compare_ifs_wind_coordinates.py"
 )
 _DEMO_SPEC = importlib.util.spec_from_file_location(
     "compare_ifs_wind_coordinates",
