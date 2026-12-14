@@ -3,9 +3,9 @@
 ``scripts/paper/synthetic/results.py`` stores ``cost_cmaes = NaN`` when the
 CMA-ES route crosses land and ``cost_fms = NaN`` when FMS ends above CMA-ES,
 and writes no costs at all when the source or destination is on land.
-``build_dataframe`` drops every such run with ``dropna`` before anything
-else: the results CSV keeps no trace of them, and the "land generation is
-not consistent" check, which runs after the ``dropna``, can never fire.
+``build_dataframe`` dropped every such run with ``dropna`` before anything
+else: the results CSV kept no trace of them, and the "land generation is
+not consistent" check, which ran after the ``dropna``, could never fire.
 """
 
 import importlib.util
@@ -79,7 +79,6 @@ EXPECTED_STATUSES = [
 ]
 
 
-@pytest.mark.xfail(strict=True, reason="bug: failed runs leave no trace")
 def test_every_run_is_recorded_with_its_status(tmp_path, capsys):
     results = _load_results_script()
     path_jsons = _write(tmp_path / "land", RECORDS)
@@ -112,7 +111,6 @@ def test_results_frame_keeps_only_successful_runs(tmp_path):
     assert "status" not in written.columns
 
 
-@pytest.mark.xfail(strict=True, reason="bug: the land check runs after dropna")
 def test_inconsistent_land_generation_is_refused(tmp_path):
     results = _load_results_script()
     records = [_record(1), _record(1, 11.0, 10.0)]  # same land, src on land once
@@ -126,7 +124,6 @@ def test_inconsistent_land_generation_is_refused(tmp_path):
     assert len(pd.read_csv(tmp_path / "runs_land.csv")) == 2
 
 
-@pytest.mark.xfail(strict=True, reason="bug: the land check skips NaN keys")
 def test_land_check_covers_runs_without_land_in_a_land_experiment(tmp_path):
     """Runs without land have NaN land keys; the check must not skip them."""
     results = _load_results_script()
@@ -153,7 +150,6 @@ def test_land_check_covers_runs_without_land_in_a_land_experiment(tmp_path):
     ],
     ids=["src_dst_on_land", "cmaes_on_land", "no_records"],
 )
-@pytest.mark.xfail(strict=True, reason="bug: a bare KeyError, no counts")
 def test_an_experiment_without_successful_runs_stops_clearly(
     tmp_path, records, message
 ):
