@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-"""Real-world benchmark: USNYC → DEHAM using ERA5 weather data.
+"""Real-world benchmark: USNYC → ESSDR using ERA5 weather data.
 
 This script demonstrates the full ERA5-based weather routing pipeline:
 
 1. Load ERA5 wind and wave fields from downloaded NetCDF files.
 2. Create a Natural Earth high-resolution land mask.
-3. Optimize a route from New York (USNYC) to Hamburg (DEHAM) departing
+3. Optimize a route from New York (USNYC) to Santander (ESSDR) departing
    on 2023-01-08 00:00 UTC, at 12 knots through water.
 4. Refine the route with the FMS smoother.
 5. Plot and save the result.
@@ -70,8 +70,8 @@ def main() -> None:
     parser.add_argument(
         "--dst-port",
         choices=DICT_PORTS,
-        default="DEHAM",
-        help="Destination port code (default: DEHAM).",
+        default="ESSDR",
+        help="Destination port code (default: ESSDR).",
     )
     parser.add_argument(
         "--departure",

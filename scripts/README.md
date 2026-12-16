@@ -39,7 +39,7 @@ by a neighboring entry point and are not normally run directly.
 
 | Script                                                                    | What it does and produces                                                                                                                     |
 | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `benchmarks/era5_benchmark.py`                                            | Optimizes and refines a New York–Hamburg route with ERA5 data and writes `output/era5_benchmark_usnyc_deham.jpg`.                             |
+| `benchmarks/era5_benchmark.py`                                            | Optimizes and refines the default New York–Santander route with ERA5 data and writes `output/era5_benchmark_usnyc_essdr.jpg`.                 |
 | `benchmarks/parametric_benchmark.py`                                      | Compares the open analytical vessel model with the optional SWOPP3 reference and prints component and error statistics.                       |
 | `benchmarks/results_on_literature_vector_fields.py`                       | Runs the literature vector-field benchmark suite and writes its aggregate benchmark results under `output/`.                                  |
 | `data/compare_era5_sources.py`                                            | Compares GCS and CDS ERA5 subsets and prints variable-wise numerical differences, optionally caching GCS files under `data/era5_gcs/`.        |
