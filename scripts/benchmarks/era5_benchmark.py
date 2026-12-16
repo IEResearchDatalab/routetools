@@ -29,6 +29,11 @@ To change the departure date::
 
     uv run scripts/benchmarks/era5_benchmark.py --departure 2023-02-15
 
+To run the two Atlantic route experiments::
+
+    uv run scripts/benchmarks/era5_benchmark.py --src-port DEHAM --dst-port USNYC
+    uv run scripts/benchmarks/era5_benchmark.py --src-port USNYC --dst-port ESSDR
+
 """
 
 from __future__ import annotations
@@ -52,9 +57,21 @@ from routetools.plot import plot_curve
 
 
 def main() -> None:
-    """Run an end-to-end ERA5 benchmark from USNYC to DEHAM."""
+    """Run an end-to-end ERA5 benchmark between two configured ports."""
     parser = argparse.ArgumentParser(
-        description="ERA5-based benchmark: USNYC → DEHAM.",
+        description="ERA5-based benchmark between two ports.",
+    )
+    parser.add_argument(
+        "--src-port",
+        choices=DICT_PORTS,
+        default="USNYC",
+        help="Source port code (default: USNYC).",
+    )
+    parser.add_argument(
+        "--dst-port",
+        choices=DICT_PORTS,
+        default="DEHAM",
+        help="Destination port code (default: DEHAM).",
     )
     parser.add_argument(
         "--departure",
@@ -130,11 +147,13 @@ def main() -> None:
     land = load_natural_earth_land_mask(lon_range=lon_range, lat_range=lat_range)
 
     # ── Source / destination ──────────────────────────────────────────
-    src = jnp.array([DICT_PORTS["USNYC"]["lon"], DICT_PORTS["USNYC"]["lat"]])
-    dst = jnp.array([DICT_PORTS["DEHAM"]["lon"], DICT_PORTS["DEHAM"]["lat"]])
+    src_port = args.src_port
+    dst_port = args.dst_port
+    src = jnp.array([DICT_PORTS[src_port]["lon"], DICT_PORTS[src_port]["lat"]])
+    dst = jnp.array([DICT_PORTS[dst_port]["lon"], DICT_PORTS[dst_port]["lat"]])
 
     # ── CMA-ES optimisation ──────────────────────────────────────────
-    print("[CMA-ES] Optimising route USNYC → DEHAM ...")
+    print(f"[CMA-ES] Optimising route {src_port} → {dst_port} ...")
     curve_cmaes, dict_cmaes = optimize(
         vectorfield=vectorfield,
         src=src,
@@ -205,10 +224,12 @@ def main() -> None:
         ylim=(lat_range[0], lat_range[1]),
         color_currents=True,
     )
-    ax.set_title(f"USNYC → DEHAM | {args.departure} | {2 * args.vel_ship:.0f} kn")
+    ax.set_title(
+        f"{src_port} → {dst_port} | {args.departure} | {2 * args.vel_ship:.0f} kn"
+    )
     fig.tight_layout()
 
-    outfile = output_dir / "era5_benchmark_usnyc_deham.jpg"
+    outfile = output_dir / f"era5_benchmark_{src_port.lower()}_{dst_port.lower()}.jpg"
     fig.savefig(outfile, dpi=300)
     plt.close()
     print(f"\n[SAVED] {outfile}")
