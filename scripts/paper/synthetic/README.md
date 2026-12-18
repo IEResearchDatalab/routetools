@@ -18,3 +18,8 @@ commands work from any checkout without copying configuration files into the
 repository root. Use `--path-config PATH` to run an explicit alternative. The
 generated JSON records and aggregate CSV files are written below `output/` by
 default; `figures.py` and `tables.py` consume those CSV files.
+`results_<experiment>.csv` holds the successful runs, which the figures and
+tables read; `runs_<experiment>.csv` lists every run with a `status` column
+(`ok`, `src_dst_on_land`, `cmaes_on_land` or `fms_worse`), and `results.py`
+prints the count of each. If no run succeeded, `results.py` stops after
+writing `runs_<experiment>.csv`.
