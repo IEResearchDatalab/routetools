@@ -11,7 +11,8 @@
 # Complete 0526 pipeline under SLURM (single job, sequential steps).
 #
 # This runs the complete pipeline inside one isolated SLURM job
-# to avoid accidental overlaps.
+# to avoid accidental overlaps. The runner stops after CMA-ES (--skip-fms):
+# swopp3_apply_fms.py applies FMS afterwards, so FMS runs once.
 #
 # Submit:
 #   sbatch scripts/swopp3/hpc/swopp3_0526_slurm.sh
@@ -125,7 +126,8 @@ uv run scripts/swopp3/swopp3_run.py \
     --dataload-limit "$DATALOAD_LIMIT" \
     --wind-penalty-weight "$WIND_PENALTY" \
     --wave-penalty-weight "$WAVE_PENALTY" \
-    --distance-penalty-weight "$DISTANCE_PENALTY"
+    --distance-penalty-weight "$DISTANCE_PENALTY" \
+    --skip-fms
 
 # Atlantic cases (354 h -> n_points=178 for dt1=2 h)
 uv run scripts/swopp3/swopp3_run.py \
@@ -142,7 +144,8 @@ uv run scripts/swopp3/swopp3_run.py \
     --dataload-limit "$DATALOAD_LIMIT" \
     --wind-penalty-weight "$WIND_PENALTY" \
     --wave-penalty-weight "$WAVE_PENALTY" \
-    --distance-penalty-weight "$DISTANCE_PENALTY"
+    --distance-penalty-weight "$DISTANCE_PENALTY" \
+    --skip-fms
 
 # FMS refinement over full sweep output for this config
 uv run scripts/swopp3/swopp3_apply_fms.py \

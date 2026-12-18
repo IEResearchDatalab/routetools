@@ -13,6 +13,10 @@
 # Experiment to confirm w=50, v=200 is the best penalty config for
 # Pacific, using double the CMA-ES budget (50k fevals, popsize=400).
 #
+# CMA-ES only (--skip-fms): the published FMS stage,
+# scripts/swopp3/run_fms_sweep_combined_strict.sh, refines these routes, so
+# FMS runs once.
+#
 # Submit:  sbatch scripts/swopp3/hpc/swopp3_slurm_pacific_k15_p400.sh
 # Monitor: squeue -u $USER
 
@@ -92,7 +96,8 @@ python scripts/swopp3/swopp3_run.py \
     --maxfevals "$MAXFEVALS" \
     --wind-penalty-weight "$WIND_PW" \
     --wave-penalty-weight "$WAVE_PW" \
-    --distance-penalty-weight "$DIST_PW"
+    --distance-penalty-weight "$DIST_PW" \
+    --skip-fms
 
 echo ""
 echo "======================================"

@@ -2,6 +2,10 @@
 # ── FMS refinement for sweep_combined output ──
 #
 # Applies FMS to output/sweep_combined and writes output/sweep_combined_fms.
+# The input must hold CMA-ES routes: build it from runs of swopp3_run.py with
+# --skip-fms, and copy their route_stage.json along, so that FMS runs once
+# (swopp3_apply_fms.py refuses routes that FMS already refined, with exit
+# code 3, and this script then stops instead of retrying).
 # Automatically restarts if the process exits unexpectedly (non-zero exit code).
 # Resume is built into swopp3_apply_fms.py: completed routes are skipped.
 #
@@ -82,6 +86,14 @@ while (( attempt < MAX_RETRIES )); do
         --wave-penalty-weight "$WAVE_PW"
     exit_code=$?
     set -e
+
+    if (( exit_code == 3 )); then
+        # swopp3_apply_fms.py refused the folders' route stage
+        # (route_stage.json): a retry would be refused too.
+        echo "ERROR: ${INPUT_DIR} or ${OUTPUT_DIR} holds routes of the wrong stage; not retrying." >&2
+        rm -f "$PIDFILE"
+        exit 3
+    fi
 
     if (( exit_code == 0 )); then
         echo ""
