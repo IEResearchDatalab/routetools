@@ -21,6 +21,8 @@ single-departure SWOPP3 GIF script, without changing the optimizer's default
 behavior or return type.
 """
 
+import math
+import secrets
 import time
 import warnings
 from collections.abc import Callable
@@ -32,6 +34,7 @@ import cma
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+import numpy as np
 import scipy
 import typer
 from jax import jit
@@ -47,6 +50,38 @@ from routetools.weather import wind_penalty_smooth as _wind_penalty_smooth
 
 type CmaesSnapshot = dict[str, Any]
 type CmaesSnapshotCallback = Callable[[CmaesSnapshot], None]
+
+
+def _resolve_seed(seed: Any) -> int:
+    """Return the integer seed for one CMA-ES run.
+
+    ``None`` and NaN (the former default, as any scalar: a Python, NumPy or
+    JAX float, or a 0-d array) draw a fresh seed from the operating system, so
+    unseeded runs still differ from each other; the caller records the seed so
+    that any run can be repeated. Every integer in ``[0, 2**32)``, ``0``
+    included, is used as given, as is an integer-valued float. Any other value
+    (a fraction, infinity, a bool, a string, an array with a dimension) raises
+    ``ValueError``.
+    """
+    if seed is None:
+        return secrets.randbits(32)
+    message = f"seed must be an integer in [0, 2**32), got {seed!r}"
+    if isinstance(seed, str | bytes) or np.ndim(seed) != 0:
+        raise ValueError(message)
+    # A Python scalar from an int, a float, or a NumPy or JAX 0-d value
+    # (``np.longdouble`` stays a NumPy float)
+    value = np.asarray(seed).item()
+    if isinstance(value, float | np.floating) and math.isnan(value):
+        return secrets.randbits(32)
+    if isinstance(value, bool):
+        raise ValueError(message)
+    try:
+        integer = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(message) from None
+    if integer != value or not 0 <= integer < 2**32:
+        raise ValueError(message)
+    return integer
 
 
 def _compute_l_eval(
@@ -107,7 +142,10 @@ def _apply_route_penalties(
             curve_check = curve
         land_count = land.penalization(curve_check, penalty=1)
         has_land = land_count > 0
-        cost = jnp.where(has_land, penalty + land_count, cost)
+        # float(): an integer penalty (TOML ``10000000000``) would otherwise
+        # be added to the int32 count and overflow; a float penalty is
+        # unchanged.
+        cost = jnp.where(has_land, float(penalty) + land_count, cost)
 
     # Smooth distance-to-land penalty via EDT
     if land is not None and land_distance_weight > 0:
@@ -537,7 +575,7 @@ def _cma_evolution_strategy(
     tolfun: float = 1e-4,
     damping: float = 1,
     maxfevals: int = 25000,
-    seed: float = jnp.nan,
+    seed: int | float | None = None,
     weight_l1: float = 1.0,
     weight_l2: float = 0.0,
     keep_top: float = 0.0,
@@ -566,7 +604,12 @@ def _cma_evolution_strategy(
         "popsize": popsize,
         "tolfun": tolfun,
         "maxfevals": maxfevals,
-        "seed": seed,
+        # pycma's own seeding treats 0 as "seed from the clock" and draws from
+        # (and reseeds) numpy's global random state. Give it a private
+        # generator instead; RandomState(seed) draws the same numbers that
+        # np.random.seed(seed) did, so nonzero seeds keep their runs.
+        "seed": np.nan,
+        "randn": np.random.RandomState(_resolve_seed(seed)).randn,
         "CSA_dampfac": damping,  # v positive multiplier for step-size damping
     }
     if bounds is not None:
@@ -723,7 +766,7 @@ def optimize(
     weight_l2: float = 0.0,
     keep_top: float = 0.0,
     spherical_correction: bool = False,
-    seed: float = jnp.nan,
+    seed: int | float | None = None,
     time_offset: float = 0.0,
     cost_fn: Callable[[jnp.ndarray], jnp.ndarray] | None = None,
     land_margin: int = 0,
@@ -821,8 +864,14 @@ def optimize(
     keep_top : float, optional
         Percentage of top solutions to keep across generations (between 0 and 1).
         By default 0.0
-    seed : int, optional
-        Random seed for reproducibility. By default jnp.nan
+    seed : int or None, optional
+        Seed of the CMA-ES sampler. The run draws from its own generator,
+        ``numpy.random.RandomState(seed)``, and leaves numpy's global random
+        state alone. Any integer in ``[0, 2**32)``, ``0`` included, gives the
+        same run every time. ``None`` (or NaN) draws a fresh seed from the
+        operating system. The seed used is returned as ``info["seed"]`` and
+        printed ("CMA-ES seed: N"), whatever ``verbose`` is, so the run can be
+        repeated. By default None.
     verbose : bool, optional
         By default True
     bounds : list[list[float]] | None, optional
@@ -842,6 +891,12 @@ def optimize(
         ``comp_time``, the wall time in seconds, ``compile_time``, the part of
         it that JAX spent tracing and compiling, and ``run_time``, the rest.
     """
+    # Fix the seed first, so that an unseeded run can report the one it drew.
+    # Printed whatever ``verbose`` is: pycma's own banner, which it prints
+    # anyway, no longer shows it.
+    seed = _resolve_seed(seed)
+    print("CMA-ES seed:", seed)
+
     if curve0 is None:
         # Initial solution as a straight line
         x0 = jnp.linspace(src, dst, K - 2).flatten()
@@ -1017,6 +1072,7 @@ def optimize(
 
     dict_cmaes = {
         "cost": cost_best,
+        "seed": seed,
         "niter": es.countiter,
         "comp_time": timer.wall_time,  # seconds, compilation included
         "compile_time": timer.compile_time,  # seconds JAX spent compiling
@@ -1067,7 +1123,7 @@ def optimize_with_increasing_penalization(
     weight_l1: float = 1.0,
     weight_l2: float = 0.0,
     spherical_correction: bool = False,
-    seed: float = jnp.nan,
+    seed: int | float | None = None,
     time_offset: float = 0.0,
     cost_fn: Callable[[jnp.ndarray], jnp.ndarray] | None = None,
     land_margin: int = 0,
@@ -1147,8 +1203,12 @@ def optimize_with_increasing_penalization(
         Weight for the L1 norm in the combined cost. Default is 1.0.
     weight_l2 : float, optional
         Weight for the L2 norm in the combined cost. Default is 0.0.
-    seed : int, optional
-        Random seed for reproducibility. By default jnp.nan
+    seed : int or None, optional
+        Seed of the CMA-ES sampler, as in :func:`optimize`. Each round of
+        increasing penalization restarts from the same seed. ``None`` (or NaN)
+        draws one fresh seed from the operating system for the whole run.
+        The seed is printed ("CMA-ES seed: N"), whatever ``verbose`` is, so
+        that a log can repeat the run. By default None.
     verbose : bool, optional
         By default True
 
@@ -1157,6 +1217,11 @@ def optimize_with_increasing_penalization(
     tuple[list[jnp.ndarray], list[float]]
         The list of optimized curves (each with shape L x 2), and the list of fuel costs
     """
+    # One seed for every round, as with an explicit seed. Printed whatever
+    # ``verbose`` is, as in optimize().
+    seed = _resolve_seed(seed)
+    print("CMA-ES seed:", seed)
+
     # Initial solution as a straight line
     x0 = jnp.linspace(src, dst, K - 2).flatten()
     # Initial standard deviation to sample new solutions
