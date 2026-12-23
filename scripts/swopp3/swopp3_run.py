@@ -184,6 +184,73 @@ def _resolve_case_ids(
     return case_ids
 
 
+def _prepare_output_dirs(
+    case_ids: list[str],
+    output_dir: Path,
+    cmaes_output_dir: Path | None,
+    *,
+    skip_fms: bool,
+) -> None:
+    """Check the output folders and record their route stage.
+
+    ``run_case`` does the same for each case. Doing it first refuses a bad
+    folder before any weather is loaded, and also when ``--resume`` finds
+    every departure complete and never calls ``run_case``.
+    """
+    from routetools.swopp3 import SWOPP3_CASES
+    from routetools.swopp3_runner import _check_output_dirs, _mark_route_stages
+
+    _check_output_dirs(output_dir, cmaes_output_dir, skip_fms=skip_fms)
+    if any(SWOPP3_CASES[cid]["strategy"] != "gc" for cid in case_ids):
+        _mark_route_stages(output_dir, cmaes_output_dir, skip_fms=skip_fms)
+
+
+def _run_cmaes_output_dir(run: dict[str, Any], default: Path | None) -> Path | None:
+    """Return the folder for the pre-FMS routes of one profile run."""
+    value = run.get("cmaes_output_dir")
+    return Path(value) if value is not None else default
+
+
+def _check_profile_output_dirs(
+    profile: dict[str, Any], cmaes_output_dir: Path | None
+) -> None:
+    """Check the output folders of every run of a profile before the first.
+
+    Each run checks and marks its own folders when it starts. Checking them
+    all first refuses a bad profile before the manifest is written and
+    before the earlier runs spend hours, and also refuses runs that would
+    record different route stages in one folder.
+    """
+    from routetools.swopp3 import SWOPP3_CASES
+    from routetools.swopp3_output import RouteStageError
+    from routetools.swopp3_runner import _check_output_dirs, _check_route_stage
+
+    output_dir = Path(profile["output_dir"])
+    stages: dict[Path, tuple[bool, str]] = {}
+    for index, run in enumerate(profile["runs"], start=1):
+        name = str(run.get("name", index))
+        case_ids = _resolve_case_ids(run.get("cases"), run.get("strategy"))
+        cmaes_dir = _run_cmaes_output_dir(run, cmaes_output_dir)
+        skip_fms = run["skip_fms"]
+        _check_output_dirs(output_dir, cmaes_dir, skip_fms=skip_fms)
+        if all(SWOPP3_CASES[cid]["strategy"] == "gc" for cid in case_ids):
+            continue
+        for root, fms_applied in ((output_dir, not skip_fms), (cmaes_dir, False)):
+            if root is None:
+                continue
+            key = root.resolve()
+            if key not in stages:
+                _check_route_stage(root, fms_applied=fms_applied)
+                stages[key] = (fms_applied, name)
+            elif stages[key][0] != fms_applied:
+                first_stage, first_name = stages[key]
+                raise RouteStageError(
+                    f"runs {first_name!r} and {name!r} of this profile would "
+                    f"write routes with fms_applied={first_stage} and "
+                    f"fms_applied={fms_applied} to {root}"
+                )
+
+
 def _resolve_config_value_path(config_path: Path, value: str | Path) -> Path:
     """Resolve a path-like config value relative to the config file."""
     path = Path(value)
@@ -375,6 +442,7 @@ def _run_swopp3_configuration(
     sigma0: float,
     popsize: int,
     maxfevals: int,
+    skip_fms: bool,
     fms_patience: int,
     fms_damping: float,
     fms_maxfevals: int,
@@ -396,13 +464,8 @@ def _run_swopp3_configuration(
     from routetools.swopp3 import SWOPP3_CASES, departures_2024
     from routetools.swopp3_runner import _load_resumable_rows, run_case
 
-    if (
-        cmaes_output_dir is not None
-        and cmaes_output_dir.resolve() == output_dir.resolve()
-    ):
-        raise ValueError("cmaes_output_dir must differ from output_dir")
-
     case_ids = _resolve_case_ids(cases, strategy)
+    _prepare_output_dirs(case_ids, output_dir, cmaes_output_dir, skip_fms=skip_fms)
 
     departures = departures_2024()
     if max_departures is not None:
@@ -673,6 +736,7 @@ def _run_swopp3_configuration(
                 sigma0=sigma0,
                 popsize=popsize,
                 maxfevals=maxfevals,
+                skip_fms=skip_fms,
                 fms_patience=fms_patience,
                 fms_damping=fms_damping,
                 fms_maxfevals=fms_maxfevals,
@@ -879,6 +943,15 @@ def main(
         "--maxfevals",
         help="Maximum number of CMA-ES function evaluations.",
     ),
+    skip_fms: bool = typer.Option(  # noqa: B008
+        False,
+        "--skip-fms",
+        help=(
+            "Stop after CMA-ES: --output-dir gets the CMA-ES routes and FMS "
+            "does not run. Use it when a later stage applies FMS "
+            "(scripts/swopp3/swopp3_apply_fms.py), so that FMS runs once."
+        ),
+    ),
     dataload_limit: int = typer.Option(  # noqa: B008
         0,
         "--dataload-limit",
@@ -1030,9 +1103,16 @@ def main(
     try:
         if experiment is None:
             _validate_required_data_paths(case_ids, corridor_wind, corridor_wave)
+            _prepare_output_dirs(
+                case_ids, output_dir, cmaes_output_dir, skip_fms=skip_fms
+            )
 
         if experiment is not None:
             profile = _load_experiment_profile(config_path, experiment)
+            # Record in the manifest whether each run stops after CMA-ES
+            for run in profile["runs"]:
+                run["skip_fms"] = bool(run.get("skip_fms", skip_fms))
+            _check_profile_output_dirs(profile, cmaes_output_dir)
             manifest_path = _write_experiment_manifest(
                 config_path=config_path,
                 profile=profile,
@@ -1072,11 +1152,7 @@ def main(
                         wave_path_pacific,
                     ),
                     output_dir=Path(profile["output_dir"]),
-                    cmaes_output_dir=(
-                        Path(run["cmaes_output_dir"])
-                        if run.get("cmaes_output_dir") is not None
-                        else cmaes_output_dir
-                    ),
+                    cmaes_output_dir=_run_cmaes_output_dir(run, cmaes_output_dir),
                     submission=int(run.get("submission", submission)),
                     n_points=int(run.get("n_points", n_points)),
                     max_departures=run.get("max_departures", max_departures),
@@ -1115,6 +1191,7 @@ def main(
                     sigma0=float(run.get("sigma0", sigma0)),
                     popsize=int(run.get("popsize", popsize)),
                     maxfevals=int(run.get("maxfevals", maxfevals)),
+                    skip_fms=run["skip_fms"],
                     fms_patience=int(run.get("fms_patience", 50)),
                     fms_damping=float(run.get("fms_damping", 0.9)),
                     fms_maxfevals=int(run.get("fms_maxfevals", 5000)),
@@ -1310,6 +1387,7 @@ def main(
                 verbosity=resolved_verbosity,
                 log_memory=log_memory,
                 resume=resume,
+                skip_fms=skip_fms,
                 **cmaes_extra,
             )
     except (FileNotFoundError, KeyError, ValueError) as exc:
