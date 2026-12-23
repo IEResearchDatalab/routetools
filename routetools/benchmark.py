@@ -389,7 +389,7 @@ def optimize_benchmark_instance(
     weight_l1: float = 1.0,
     weight_l2: float = 0.0,
     keep_top: float = 0.0,
-    seed: float = jnp.nan,
+    seed: int | float | None = None,
     curve0: jnp.ndarray | None = None,
     init_circumnavigate: bool = False,
     verbose: bool = True,
@@ -438,8 +438,10 @@ def optimize_benchmark_instance(
     init_circumnavigate : bool, optional
         Whether to initialize the optimization with a circumnavigation route.
         By default False.
-    seed : int, optional
-        Random seed for reproducibility. By default jnp.nan
+    seed : int or None, optional
+        Seed of the CMA-ES sampler, passed to :func:`routetools.cmaes.optimize`:
+        any integer in ``[0, 2**32)`` repeats the run; ``None`` draws a fresh
+        seed. By default None.
     verbose : bool, optional
         By default True
 
