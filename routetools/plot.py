@@ -209,7 +209,11 @@ def plot_route_from_json(path_json: str) -> tuple[Figure, Axes]:
     Parameters
     ----------
     path_json : str
-        Path to the json file with the route
+        Path to a JSON record written by ``scripts/paper/synthetic/results.py``,
+        with the keys ``curve_cmaes``, ``curve_fms``, ``cost_cmaes``,
+        ``cost_fms``, ``vectorfield``, ``xlim``, ``ylim`` and ``water_level``,
+        and ``K`` and ``sigma0`` (no land) or ``resolution`` and
+        ``outbounds_is_land`` (land).
 
     Returns
     -------
@@ -220,7 +224,7 @@ def plot_route_from_json(path_json: str) -> tuple[Figure, Axes]:
         data: dict[str, Any] = json.load(file)
 
     # Get the data
-    ls_curve = [jnp.array(data["curve_cmaes"]), jnp.array(data["curve_b"])]
+    ls_curve = [jnp.array(data["curve_cmaes"]), jnp.array(data["curve_fms"])]
     ls_name = ["CMA-ES", "BERS"]
     ls_cost = [data["cost_cmaes"], data["cost_fms"]]
 
