@@ -319,12 +319,23 @@ def _load_experiment_profile(config_path: Path, experiment: str) -> dict[str, An
     }
 
 
+def _base_seed(value: object) -> int:
+    """Return a run's ``base_seed``: an integer >= 0, as ``--base-seed`` takes."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"base_seed must be an integer >= 0, got {value!r}")
+    return value
+
+
 def _write_experiment_manifest(
     *,
     config_path: Path,
     profile: dict[str, Any],
+    base_seed: int = 0,
 ) -> Path:
-    """Write a resolved experiment manifest alongside the output files."""
+    """Write a resolved experiment manifest alongside the output files.
+
+    Each run records the ``base_seed`` it uses: its own, or *base_seed*.
+    """
     output_dir = Path(profile["output_dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = output_dir / "experiment_manifest.json"
@@ -336,8 +347,11 @@ def _write_experiment_manifest(
         "output_dir": str(output_dir),
         "runs": [
             {
-                key: (str(value) if isinstance(value, Path) else value)
-                for key, value in run.items()
+                **{
+                    key: (str(value) if isinstance(value, Path) else value)
+                    for key, value in run.items()
+                },
+                "base_seed": _base_seed(run.get("base_seed", base_seed)),
             }
             for run in profile["runs"]
         ],
@@ -382,6 +396,7 @@ def _run_swopp3_configuration(
     cmaes_verbose: bool,
     log_memory: bool,
     resume: bool,
+    base_seed: int,
     quiet: bool,
 ) -> None:
     """Execute one resolved SWOPP3 run configuration."""
@@ -659,6 +674,7 @@ def _run_swopp3_configuration(
                 dataset_epoch=wind_epoch,
                 log_memory=log_memory,
                 resume=resume or batch_i > 1,
+                base_seed=base_seed,
                 weather_penalty_weight=weather_penalty_weight,
                 wind_penalty_weight=wind_penalty_weight,
                 wave_penalty_weight=wave_penalty_weight,
@@ -917,6 +933,16 @@ def main(
         "--resume",
         help="Resume a case from existing valid File A/File B outputs.",
     ),
+    base_seed: int = typer.Option(  # noqa: B008
+        0,
+        "--base-seed",
+        min=0,
+        help=(
+            "Run-level seed: each optimised departure runs CMA-ES with a seed "
+            "derived from it, the case and the departure time. Change it to "
+            "draw an independent set of runs."
+        ),
+    ),
     control_points: int | None = typer.Option(  # noqa: B008
         None,
         "--control-points",
@@ -1036,6 +1062,7 @@ def main(
             manifest_path = _write_experiment_manifest(
                 config_path=config_path,
                 profile=profile,
+                base_seed=base_seed,
             )
             if not quiet:
                 typer.echo(
@@ -1122,6 +1149,7 @@ def main(
                     cmaes_verbose=bool(run.get("cmaes_verbose", cmaes_verbose)),
                     log_memory=log_memory,
                     resume=resume,
+                    base_seed=_base_seed(run.get("base_seed", base_seed)),
                     quiet=quiet,
                 )
             return
@@ -1256,8 +1284,10 @@ def main(
 
             typer.echo(f"\n{'=' * 60}")
             typer.echo(f"Case {cid}: {case['label']}")
+            seed_note = "" if case["strategy"] == "gc" else f"  base_seed={base_seed}"
             typer.echo(
                 f"  strategy={case['strategy']}  wps={case['wps']}  route={corridor}"
+                + seed_note
             )
             typer.echo(f"{'=' * 60}")
 
@@ -1307,6 +1337,7 @@ def main(
                 n_points=n_points,
                 verbose=None,
                 dataset_epoch=dataset_epoch,
+                base_seed=base_seed,
                 verbosity=resolved_verbosity,
                 log_memory=log_memory,
                 resume=resume,

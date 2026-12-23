@@ -268,6 +268,22 @@ output/<experiment>/experiment_manifest.json
 This records the experiment name, config file, source script, and resolved run
 parameters used for the launch.
 
+The CMA-ES seed of each optimised departure is derived from a run-level base
+seed, the case and the departure time, so a rerun, a resumed run or a run with
+fewer departures repeats the same routes, given the same settings on the same
+machine. Set the base seed with `--base-seed` (default 0) or with a
+`base_seed` key in a run or in the profile's defaults; the manifest records
+each run's value. Three caveats:
+
+- `--resume` does not check the base seed: resume with the value the run
+  started with, or the output mixes seeds.
+- In a profile run with `dataload_limit` (or `--dataload-limit`) above 0,
+  the weather is loaded in batches of months, each with its own time origin,
+  so a run with a different limit can give slightly different routes. A run
+  without a profile loads each weather file whole and ignores the option.
+- GPU runs may not repeat bit for bit, because XLA's GPU reductions are not
+  deterministic by default. This has not been tested.
+
 To add a new experiment:
 
 1. Add a new `[swopp3.experiments.<name>]` section to `config.toml`.
