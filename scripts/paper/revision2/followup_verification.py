@@ -660,7 +660,7 @@ def run_c4() -> None:
         (
             "Land base term 1000 + N_land",
             ROOT / "routetools" / "cmaes.py",
-            "cost = jnp.where(has_land, penalty + land_count, cost)",
+            "cost = jnp.where(has_land, float(penalty) + land_count, cost)",
             "yes",
             "The real-ocean launcher supplies penalty=1000; the route cost is replaced when sampled land count is positive.",
         ),
