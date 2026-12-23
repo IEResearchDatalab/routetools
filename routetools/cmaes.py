@@ -39,6 +39,7 @@ import scipy
 import typer
 from jax import jit
 
+from routetools._timing import CompileTimer
 from routetools.cost import cost_function
 from routetools.land import Land
 from routetools.vectorfield import vectorfield_fourvortices
@@ -884,8 +885,11 @@ def optimize(
 
     Returns
     -------
-    tuple[jnp.ndarray, float]
-        The optimized curve (shape L x 2), and the fuel cost
+    tuple[jnp.ndarray, dict[str, Any]]
+        The optimized curve (shape L x 2), and a dict of run information,
+        including the best ``cost``, the number of iterations ``niter``,
+        ``comp_time``, the wall time in seconds, ``compile_time``, the part of
+        it that JAX spent tracing and compiling, and ``run_time``, the rest.
     """
     # Fix the seed first, so that an unseeded run can report the one it drew.
     # Printed whatever ``verbose`` is: pycma's own banner, which it prints
@@ -942,52 +946,52 @@ def optimize(
     # One sigma is half the distance between src and dst
     sigma0 = float(jnp.linalg.norm(dst - src) * sigma0 / 2)
 
-    time_start = time.time()
-    es = _cma_evolution_strategy(
-        vectorfield=vectorfield,
-        src=src,
-        dst=dst,
-        x0=x0,
-        land=land,
-        wavefield=wavefield,
-        windfield=windfield,
-        penalty=penalty,
-        land_distance_weight=land_distance_weight,
-        land_distance_epsilon=land_distance_epsilon,
-        weather_penalty_weight=weather_penalty_weight,
-        wind_penalty_weight=wind_penalty_weight,
-        wave_penalty_weight=wave_penalty_weight,
-        distance_penalty_weight=distance_penalty_weight,
-        weather_penalty_type=weather_penalty_type,
-        weather_penalty_sharpness=weather_penalty_sharpness,
-        tws_limit=tws_limit,
-        hs_limit=hs_limit,
-        travel_stw=travel_stw,
-        travel_time=travel_time,
-        L=L,
-        force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
-        num_pieces=num_pieces,
-        popsize=popsize,
-        sigma0=sigma0,
-        tolfun=tolfun,
-        damping=damping,
-        maxfevals=maxfevals,
-        weight_l1=weight_l1,
-        weight_l2=weight_l2,
-        seed=seed,
-        keep_top=keep_top,
-        spherical_correction=spherical_correction,
-        time_offset=time_offset,
-        cost_fn=cost_fn,
-        land_margin=land_margin,
-        dt_eval_minutes=dt_eval_minutes,
-        verbose=verbose,
-        bounds=bounds,
-        snapshot_callback=snapshot_callback,
-    )
-    time_end = time.time()
+    # comp_time is the wall time; compile_time is the part JAX spent compiling
+    with CompileTimer() as timer:
+        es = _cma_evolution_strategy(
+            vectorfield=vectorfield,
+            src=src,
+            dst=dst,
+            x0=x0,
+            land=land,
+            wavefield=wavefield,
+            windfield=windfield,
+            penalty=penalty,
+            land_distance_weight=land_distance_weight,
+            land_distance_epsilon=land_distance_epsilon,
+            weather_penalty_weight=weather_penalty_weight,
+            wind_penalty_weight=wind_penalty_weight,
+            wave_penalty_weight=wave_penalty_weight,
+            distance_penalty_weight=distance_penalty_weight,
+            weather_penalty_type=weather_penalty_type,
+            weather_penalty_sharpness=weather_penalty_sharpness,
+            tws_limit=tws_limit,
+            hs_limit=hs_limit,
+            travel_stw=travel_stw,
+            travel_time=travel_time,
+            L=L,
+            force_L_multiple_of_num_pieces=force_L_multiple_of_num_pieces,
+            num_pieces=num_pieces,
+            popsize=popsize,
+            sigma0=sigma0,
+            tolfun=tolfun,
+            damping=damping,
+            maxfevals=maxfevals,
+            weight_l1=weight_l1,
+            weight_l2=weight_l2,
+            seed=seed,
+            keep_top=keep_top,
+            spherical_correction=spherical_correction,
+            time_offset=time_offset,
+            cost_fn=cost_fn,
+            land_margin=land_margin,
+            dt_eval_minutes=dt_eval_minutes,
+            verbose=verbose,
+            bounds=bounds,
+            snapshot_callback=snapshot_callback,
+        )
     if verbose:
-        print("Optimization time:", time_end - time_start)
+        print("Optimization time:", timer.wall_time)
         print("Fuel cost:", es.best.f)
 
     curve_best = control_to_curve(
@@ -1070,7 +1074,9 @@ def optimize(
         "cost": cost_best,
         "seed": seed,
         "niter": es.countiter,
-        "comp_time": int(round(time_end - time_start)),  # in seconds
+        "comp_time": timer.wall_time,  # seconds, compilation included
+        "compile_time": timer.compile_time,  # seconds JAX spent compiling
+        "run_time": timer.run_time,  # comp_time - compile_time
     }
     return curve_best, dict_cmaes
 
