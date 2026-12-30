@@ -15,12 +15,15 @@ Main entry points:
 - :func:`run_gc_departure` — single GC departure.
 - :func:`run_optimised_departure` — single optimised departure.
 - :func:`run_case` — all departures for one case.
+- :func:`departure_seed` — the CMA-ES seed of one optimised departure.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import logging
+import operator
 import time as _time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -65,6 +68,7 @@ __all__ = [
     "run_optimised_departure",
     "run_case",
     "log_run_parameters",
+    "departure_seed",
 ]
 
 # Type alias for field closures: (lon, lat, t) -> (comp1, comp2)
@@ -217,6 +221,64 @@ def _departure_key(departure: datetime) -> datetime:
     return departure.replace(tzinfo=None) if departure.tzinfo else departure
 
 
+def _check_base_seed(base_seed: int) -> int:
+    """Return *base_seed* as an ``int``; refuse non-integers and negatives."""
+    message = f"base_seed must be an integer >= 0, got {base_seed!r}"
+    if isinstance(base_seed, bool):
+        raise TypeError(message)
+    try:
+        value = operator.index(base_seed)
+    except TypeError:
+        raise TypeError(message) from None
+    if value < 0:
+        raise ValueError(message)
+    return value
+
+
+def departure_seed(case_id: str, departure: datetime, base_seed: int = 0) -> int:
+    """Return the CMA-ES seed of one optimised departure.
+
+    The seed depends only on ``base_seed``, the case and the departure time, so
+    a departure's CMA-ES samples do not depend on what ran before it in the
+    process: ``--resume`` and ``--max-departures`` do not change its route.
+    (Loading the weather in batches still shifts the field's time origin,
+    which can move a route slightly; that is not a matter of seeds.) The seed
+    is a SHA-256 hash (Python's ``hash`` of a string changes between
+    processes) and lies in ``[1, 2**32)``: never 0, which pycma reads as
+    "seed from the clock".
+
+    Parameters
+    ----------
+    case_id : str
+        SWOPP3 case identifier (e.g. ``"AO_WPS"``).
+    departure : datetime
+        Departure time. Naive times are taken as UTC; aware times are
+        converted to UTC, so the same instant gives the same seed.
+    base_seed : int, optional
+        Run-level seed, an integer >= 0. Change it to draw a different set of
+        runs.
+
+    Raises
+    ------
+    TypeError
+        If ``base_seed`` is not an integer (a bool or a float included).
+    ValueError
+        If ``base_seed`` is negative.
+
+    Returns
+    -------
+    int
+        Seed for :func:`routetools.cmaes.optimize`.
+    """
+    base_seed = _check_base_seed(base_seed)
+    offset = departure.utcoffset()
+    if offset is not None:
+        departure = departure.replace(tzinfo=None) - offset
+    key = f"{base_seed}:{case_id}:{_departure_key(departure).isoformat()}"
+    digest = hashlib.sha256(key.encode()).digest()
+    return int.from_bytes(digest[:4], "big") % (2**32 - 1) + 1
+
+
 def _load_resumable_rows(
     case_id: str,
     output_dir: Path,
@@ -323,6 +385,8 @@ class DepartureResult:
         Pre-FMS CMA-ES result for an optimised departure. This is retained so
         the CMA-ES ablation and final BERS result can be written separately
         from the same run. It is ``None`` for GC results.
+    seed : int, optional
+        CMA-ES seed of an optimised departure; ``None`` for GC results.
     """
 
     departure: datetime
@@ -337,6 +401,7 @@ class DepartureResult:
         repr=False,
         compare=False,
     )
+    seed: int | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +516,8 @@ def run_optimised_departure(
     departure_offset_h: float = 0.0,
     n_points: int = 100,
     verbosity: int | None = None,
+    *,
+    base_seed: int = 0,
     **cmaes_kwargs,
 ) -> DepartureResult:
     """Optimise and evaluate a single departure using CMA-ES and FMS.
@@ -484,12 +551,17 @@ def run_optimised_departure(
         ``verbose`` is not provided in ``cmaes_kwargs``. ``0`` disables
         routine output, ``1`` shows runner prints only, and ``2`` enables
         CMA-ES verbose printing.
+    base_seed : int, optional
+        Run-level seed, keyword only. Unless ``cmaes_kwargs`` sets ``seed``,
+        CMA-ES runs with ``departure_seed(case_id, departure, base_seed)``,
+        so the departure gives the same route every time. By default 0.
     **cmaes_kwargs
         Additional keyword arguments passed to :func:`routetools.cmaes.optimize`.
 
     Returns
     -------
     DepartureResult
+        The final BERS result. Its ``seed`` is the CMA-ES seed used.
 
     Raises
     ------
@@ -537,6 +609,7 @@ def run_optimised_departure(
             travel_time=travel_time,
             curve0=gc_init,
             sigma0=0.1,
+            seed=departure_seed(case_id, departure, base_seed),
             cost_fn=_penalized_rise_cost,
             penalty=1e6,
             land_margin=2,
@@ -584,6 +657,7 @@ def run_optimised_departure(
             cmaes_kwargs["verbose"] = True
 
         defaults_cmaes.update(cmaes_kwargs)
+        cmaes_seed = defaults_cmaes["seed"]
         for key in fms_override_keys:
             if key in cmaes_kwargs:
                 defaults_fms[key] = cmaes_kwargs[key]
@@ -717,6 +791,7 @@ def run_optimised_departure(
             max_hs_m=max_hs_cmaes,
             distance_nm=cmaes_distance_nm,
             comp_time_s=cmaes_comp_time_s,
+            seed=cmaes_seed,
         )
         fms_t0 = _time.time()
         curve_fms, _ = optimize_fms(
@@ -755,7 +830,7 @@ def run_optimised_departure(
             print(
                 f"    CMA-ES  E={energy_cmaes:.2f} MWh  "
                 f"d={cmaes_distance_nm:.0f} nm  "
-                f"t={cmaes_comp_time_s:.1f}s"
+                f"t={cmaes_comp_time_s:.1f}s  seed={cmaes_seed}"
             )
             print(
                 f"    FMS     E={energy_fms:.2f} MWh  "
@@ -804,6 +879,7 @@ def run_optimised_departure(
         max_hs_m=max_hs,
         distance_nm=distance_nm,
         comp_time_s=comp_time,
+        seed=cmaes_seed,
         cmaes_result=cmaes_result,
     )
 
@@ -827,6 +903,7 @@ def run_case(
     verbosity: int | None = None,
     log_memory: bool = False,
     resume: bool = False,
+    base_seed: int = 0,
     **cmaes_kwargs,
 ) -> list[DepartureResult]:
     """Run all departures for a single SWOPP3 case.
@@ -874,6 +951,10 @@ def run_case(
     resume : bool, optional
         Whether to preserve valid existing outputs and skip already completed
         departures when appending to File A and File B.
+    base_seed : int, optional
+        Run-level seed for the per-departure CMA-ES seeds (see
+        :func:`departure_seed`), an integer >= 0, checked before any output
+        is touched. Ignored when ``cmaes_kwargs`` sets ``seed``. By default 0.
     **cmaes_kwargs
         Extra arguments for CMA-ES (optimised cases only). Optimised cases
         require ``vectorfield`` to be provided.
@@ -883,6 +964,7 @@ def run_case(
     list[DepartureResult]
         One result per departure.
     """
+    base_seed = _check_base_seed(base_seed)
     case = SWOPP3_CASES[case_id]
     casename = case["name"]
     is_gc = case["strategy"] == "gc"
@@ -939,6 +1021,7 @@ def run_case(
             case_id,
             n_departures=len(departures),
             n_points=n_points,
+            base_seed=base_seed,
             **{k: v for k, v in cmaes_kwargs.items() if v is not None and v != 0},
         )
 
@@ -994,6 +1077,7 @@ def run_case(
                 departure_offset_h=departure_offset_h,
                 n_points=n_points,
                 verbosity=resolved_verbosity,
+                base_seed=base_seed,
                 **cmaes_kwargs,
             )
 
