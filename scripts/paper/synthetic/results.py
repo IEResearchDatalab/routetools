@@ -2,6 +2,7 @@ import gc
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import jax
 import pandas as pd
@@ -11,6 +12,35 @@ from routetools.cmaes import optimize
 from routetools.config import list_config_combinations
 from routetools.fms import optimize_fms
 from routetools.land import Land
+
+# A valid cost is finite, non-negative and below 1e4, far under any land penalty
+MAX_VALID_COST = 1e4
+# The statuses of run_status, in the order build_dataframe reports them
+STATUSES = ("ok", "src_dst_on_land", "cmaes_on_land", "fms_worse")
+
+
+def _is_valid_cost(cost: float | None) -> bool:
+    return cost is not None and 0 <= cost < MAX_VALID_COST
+
+
+def run_status(record: dict[str, Any]) -> str:
+    """Classify one run from the JSON record that run_param_configuration wrote.
+
+    Returns
+    -------
+    str
+        ``"src_dst_on_land"`` when the source or destination is on land and
+        nothing ran; ``"cmaes_on_land"`` when the CMA-ES route crossed land
+        (or its cost is negative or a land penalty); ``"fms_worse"`` when FMS
+        ended above CMA-ES (or its cost is invalid); ``"ok"`` otherwise.
+    """
+    if "cost_cmaes" not in record:
+        return "src_dst_on_land"
+    if not _is_valid_cost(record["cost_cmaes"]):
+        return "cmaes_on_land"
+    if not _is_valid_cost(record.get("cost_fms")):
+        return "fms_worse"
+    return "ok"
 
 
 def run_param_configuration(
@@ -162,60 +192,91 @@ def build_dataframe(
 ) -> pd.DataFrame:
     """Build a dataframe with the results.
 
+    Every run gets a ``status`` (see :func:`run_status`). All runs, failed ones
+    included, are written to ``runs_<experiment>.csv`` and counted on stdout.
+    The returned dataframe and ``results_<experiment>.csv`` hold the
+    successful runs only (``status == "ok"``), as the tables expect.
+
     Parameters
     ----------
     path_jsons : str, optional
         Path to the folder where the JSON files are stored, by default "json"
     path_results : str, optional
         Path to the output folder, by default None
+    experiment : str, optional
+        Experiment name used in the CSV file names, by default "noland"
 
     Returns
     -------
     pd.DataFrame
-        Dataframe with the results
+        Dataframe with the successful runs
+
+    Raises
+    ------
+    ValueError
+        If runs with the same land configuration disagree on whether the
+        source or destination is on land, or if no run succeeded.
     """
     # Read the results as dictionaries and store them in a list
     ls_files = os.listdir(path_jsons)
     ls_results = []
     for file in ls_files:
         with open(f"{path_jsons}/{file}") as f:
-            d: dict = json.load(f)
+            d: dict[str, Any] = json.load(f)
             # Drop curves
             d.pop("curve_cmaes", None)
             d.pop("curve_fms", None)
             # Add the json file number
             d["json"] = int(file.split(".")[0])
+            d["status"] = run_status(d)
             ls_results.append(d)
 
-    # Build the dataframe
+    if not ls_results:
+        raise ValueError(
+            f"{experiment}: no successful runs: no records in {path_jsons}"
+        )
+
+    # Build the dataframe of all runs, failed ones included
     df = pd.DataFrame(ls_results)
+    df_runs = df.sort_values("json", ignore_index=True)
 
-    # Any negative cost is turned into NaN
-    df["cost_cmaes"] = df["cost_cmaes"].where(df["cost_cmaes"] >= 0, float("nan"))
-    df["cost_fms"] = df["cost_fms"].where(df["cost_fms"] >= 0, float("nan"))
+    # Record every run and report the failures, before the checks below can
+    # stop the aggregation
+    counts = df_runs["status"].value_counts()
+    summary = f"{len(df_runs)} runs; " + ", ".join(
+        f"{status} {counts.get(status, 0)}" for status in STATUSES
+    )
+    print(f"{experiment}: {summary}")
+    if path_results:
+        df_runs.to_csv(
+            path_results + f"/runs_{experiment}.csv",
+            index=False,
+            float_format="%.6f",
+        )
 
-    # Any cost higher than 1e4 is considered an error and turned into NaN
-    df["cost_cmaes"] = df["cost_cmaes"].where(df["cost_cmaes"] < 1e4, float("nan"))
-    df["cost_fms"] = df["cost_fms"].where(df["cost_fms"] < 1e4, float("nan"))
-
-    # Drop rows with NaN costs
-    df = df.dropna(subset=["cost_cmaes", "cost_fms"], how="any")
-
-    # Land generation check: under the same conditions, the land should be the same
-    # When the land makes source or destination not reachable, the cost is NaN
-    # Thus, when a cost is NaN, it should be NaN for all the rows with the same
-    # land configuration
-    df["is_nan"] = df["cost_cmaes"].isna()
+    # Land generation check: under the same conditions, the land should be the
+    # same, so the source or destination is on land in all the runs of a land
+    # configuration or in none. Check every run, before any filtering; runs
+    # without land have no resolution or random_seed (NaN), so keep NaN keys.
     col_land = ["vectorfield", "water_level", "resolution", "random_seed"]
-    # Drop columns not in df
-    col_land = [col for col in col_land if col in df.columns]
-    df_group = df.groupby(col_land)["is_nan"].mean()
+    col_land = [col for col in col_land if col in df_runs.columns]
+    is_src_dst_on_land = df_runs["status"] == "src_dst_on_land"
+    df_group = is_src_dst_on_land.groupby(
+        [df_runs[col] for col in col_land], dropna=False
+    ).mean()
     mask_wrong = ~((df_group == 0) | (df_group == 1))
     if mask_wrong.any():
-        raise ValueError("Land generation is not consistent")
-    else:
-        # Remove the column
-        df = df.drop(columns="is_nan")
+        keys = [k if isinstance(k, tuple) else (k,) for k in df_group[mask_wrong].index]
+        wrong = ", ".join(str(dict(zip(col_land, k, strict=True))) for k in keys)
+        raise ValueError(f"Land generation is not consistent: {wrong}")
+
+    # The results tables use the successful runs only: their costs are valid
+    # (run_status), so no NaN, negative or land-penalty cost is left
+    if counts.get("ok", 0) == 0:
+        raise ValueError(
+            f"{experiment}: no successful runs in {path_jsons} ({summary})"
+        )
+    df = df[df["status"] == "ok"].drop(columns="status")
 
     # We need to fill NaNs in resolution and random_seed with -1
     # so we can group by them
