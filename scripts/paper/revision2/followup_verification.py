@@ -701,7 +701,7 @@ def run_c4() -> None:
         ),
         (
             "FMS activation offsets and weights",
-            ROOT / "scripts" / "run_fms_sweep_combined_strict.sh",
+            ROOT / "scripts" / "swopp3" / "run_fms_sweep_combined_strict.sh",
             "WIND_PW=50",
             "yes",
             "The run used weights 50/50; task0_config_reconciliation.csv records 20.0 m/s and 7.0 m activation thresholds.",

@@ -5,10 +5,19 @@ This script reads a folder produced by ``scripts/swopp3/swopp3_run.py`` and writ
 new folder with suffix ``_fms`` by default. Great-circle cases are copied as-is.
 Optimised cases are refined route-by-route with FMS.
 
+Produce the input with ``swopp3_run.py --skip-fms``. Without that flag the
+runner already refines every route with FMS, so this script would refine it a
+second time: it refuses an input folder whose ``route_stage.json`` says FMS
+already ran (``--allow-refined-input`` overrides), and notes when a folder has
+no such record. It writes the record in its own output folder. A refusal, or
+an invalid record, exits with code 3, so that a wrapper can stop instead of
+retrying.
+
 Usage
 -----
-Refine the default SWOPP3 output folder and write ``output/swopp3_fms``::
+Run the runner up to CMA-ES, then refine its output into ``output/swopp3_fms``::
 
+    uv run scripts/swopp3/swopp3_run.py --skip-fms --output-dir output/swopp3
     uv run scripts/swopp3/swopp3_apply_fms.py output/swopp3
 
 Use explicit ERA5 paths for both corridors::
@@ -48,12 +57,16 @@ from routetools.cost import cost_function_rise_penalized
 from routetools.fms import optimize_fms
 from routetools.swopp3 import SWOPP3_CASES
 from routetools.swopp3_output import (
+    ROUTE_STAGE_FILE,
+    RouteStageError,
     file_a_row,
+    read_route_stage,
     resolve_file_b_path,
     sailed_distance_nm,
     waypoint_times,
     write_file_a,
     write_file_b,
+    write_route_stage,
 )
 from routetools.swopp3_runner import evaluate_energy
 from routetools.weather import DEFAULT_HS_LIMIT, DEFAULT_TWS_LIMIT
@@ -71,6 +84,8 @@ _ERA5_FILE_RE = re.compile(
 _DTFMT = "%Y-%m-%d %H:%M:%S"
 _DEFAULT_ERA5_BATCH_DAYS = 183.0
 _DEFAULT_ERA5_RELOAD_MARGIN_DAYS = 20.0
+# Exit code of a route-stage refusal, which a retry cannot fix.
+ROUTE_STAGE_EXIT_CODE = 3
 
 # Default penalty weights forwarded to cost_function_rise_penalized.
 _DEFAULT_WIND_PENALTY_WEIGHT = 1000
@@ -490,14 +505,41 @@ def apply_fms_to_outputs(
     wind_penalty_weight: float = _DEFAULT_WIND_PENALTY_WEIGHT,
     wave_penalty_weight: float = _DEFAULT_WAVE_PENALTY_WEIGHT,
     enforce_weather_limits: bool = False,
+    allow_refined_input: bool = False,
     quiet: bool = False,
 ) -> Path:
-    """Apply FMS to an existing SWOPP3 output folder and write a sibling folder."""
+    """Apply FMS to an existing SWOPP3 output folder and write a sibling folder.
+
+    FMS is applied once: an input folder whose ``route_stage.json`` records
+    that FMS already refined its routes is refused, unless
+    ``allow_refined_input`` is true. The output folder records that FMS ran.
+
+    Raises
+    ------
+    RouteStageError
+        If the input folder records refined routes (without
+        ``allow_refined_input``), if the output folder records CMA-ES routes,
+        or if either holds an invalid ``route_stage.json``.
+    """
     input_dir = Path(input_dir)
     if not input_dir.exists():
         raise FileNotFoundError(f"Input directory not found: {input_dir}")
     if not input_dir.is_dir():
         raise NotADirectoryError(f"Input path is not a directory: {input_dir}")
+
+    fms_applied = read_route_stage(input_dir)
+    if fms_applied and not allow_refined_input:
+        raise RouteStageError(
+            f"FMS already refined the routes in {input_dir} ({ROUTE_STAGE_FILE}); "
+            "refining them again applies FMS twice. Run swopp3_run.py with "
+            "--skip-fms, or pass --allow-refined-input to refine them anyway."
+        )
+    if fms_applied is None and not quiet:
+        typer.echo(
+            f"Note: {input_dir} has no {ROUTE_STAGE_FILE}, so it is unknown "
+            "whether FMS already refined its routes. Produce the input with "
+            "swopp3_run.py --skip-fms."
+        )
 
     resolved_output_dir = (
         _default_output_dir(input_dir) if output_dir is None else Path(output_dir)
@@ -530,6 +572,7 @@ def apply_fms_to_outputs(
         _validate_required_data_paths(optimised_case_ids, corridor_wind, corridor_wave)
 
     resolved_output_dir.mkdir(parents=True, exist_ok=True)
+    write_route_stage(resolved_output_dir, fms_applied=True)
     (resolved_output_dir / "tracks").mkdir(parents=True, exist_ok=True)
 
     for case_file in case_files:
@@ -819,6 +862,14 @@ def main(
             "initially infeasible route."
         ),
     ),
+    allow_refined_input: bool = typer.Option(  # noqa: B008
+        False,
+        "--allow-refined-input",
+        help=(
+            "Refine an input folder whose route_stage.json says FMS already "
+            "refined it (applies FMS a second time)."
+        ),
+    ),
     quiet: bool = typer.Option(  # noqa: B008
         False,
         "--quiet",
@@ -827,27 +878,32 @@ def main(
     ),
 ) -> None:
     """Apply FMS to every non-GC route in an existing SWOPP3 output folder."""
-    apply_fms_to_outputs(
-        input_dir,
-        output_dir=output_dir,
-        wind_path=wind_path,
-        wave_path=wave_path,
-        wind_path_atlantic=wind_path_atlantic,
-        wave_path_atlantic=wave_path_atlantic,
-        wind_path_pacific=wind_path_pacific,
-        wave_path_pacific=wave_path_pacific,
-        fms_patience=fms_patience,
-        fms_damping=fms_damping,
-        fms_maxfevals=fms_maxfevals,
-        era5_batch_days=era5_batch_days,
-        era5_reload_margin_days=era5_reload_margin_days,
-        tws_limit=tws_limit,
-        hs_limit=hs_limit,
-        wind_penalty_weight=wind_penalty_weight,
-        wave_penalty_weight=wave_penalty_weight,
-        enforce_weather_limits=enforce_weather_limits,
-        quiet=quiet,
-    )
+    try:
+        apply_fms_to_outputs(
+            input_dir,
+            output_dir=output_dir,
+            wind_path=wind_path,
+            wave_path=wave_path,
+            wind_path_atlantic=wind_path_atlantic,
+            wave_path_atlantic=wave_path_atlantic,
+            wind_path_pacific=wind_path_pacific,
+            wave_path_pacific=wave_path_pacific,
+            fms_patience=fms_patience,
+            fms_damping=fms_damping,
+            fms_maxfevals=fms_maxfevals,
+            era5_batch_days=era5_batch_days,
+            era5_reload_margin_days=era5_reload_margin_days,
+            tws_limit=tws_limit,
+            hs_limit=hs_limit,
+            wind_penalty_weight=wind_penalty_weight,
+            wave_penalty_weight=wave_penalty_weight,
+            enforce_weather_limits=enforce_weather_limits,
+            allow_refined_input=allow_refined_input,
+            quiet=quiet,
+        )
+    except RouteStageError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(ROUTE_STAGE_EXIT_CODE) from exc
 
 
 if __name__ == "__main__":

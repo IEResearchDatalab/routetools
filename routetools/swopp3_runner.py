@@ -4,8 +4,9 @@ Orchestrates the end-to-end pipeline:
 
 1. **Great-Circle (GC) cases** — fixed geodesic route, constant speed,
    energy evaluated via the RISE performance model.
-2. **Optimised (O) cases** — CMA-ES route optimisation, FMS refinement,
-    and energy evaluation.
+2. **Optimised (O) cases** — CMA-ES route optimisation, FMS refinement
+    (unless ``skip_fms`` stops after CMA-ES for a later FMS stage), and
+    energy evaluation.
 
 Both modes support WPS (wingsails on) and noWPS (engine only).
 
@@ -21,9 +22,10 @@ from __future__ import annotations
 
 import csv
 import logging
+import shlex
 import time as _time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -38,13 +40,18 @@ from routetools.swopp3 import (
     great_circle_route,
 )
 from routetools.swopp3_output import (
+    ROUTE_STAGE_FILE,
+    TEAM,
+    RouteStageError,
     file_a_name,
     file_a_row,
     file_b_name,
+    read_route_stage,
     sailed_distance_nm,
     waypoint_times,
     write_file_a,
     write_file_b,
+    write_route_stage,
 )
 from routetools.weather import (
     DEFAULT_HS_LIMIT,
@@ -322,7 +329,8 @@ class DepartureResult:
     cmaes_result : DepartureResult, optional
         Pre-FMS CMA-ES result for an optimised departure. This is retained so
         the CMA-ES ablation and final BERS result can be written separately
-        from the same run. It is ``None`` for GC results.
+        from the same run. It is ``None`` for GC results, and when FMS was
+        skipped (the result is then the CMA-ES result).
     """
 
     departure: datetime
@@ -451,6 +459,8 @@ def run_optimised_departure(
     departure_offset_h: float = 0.0,
     n_points: int = 100,
     verbosity: int | None = None,
+    *,
+    skip_fms: bool = False,
     **cmaes_kwargs,
 ) -> DepartureResult:
     """Optimise and evaluate a single departure using CMA-ES and FMS.
@@ -484,6 +494,12 @@ def run_optimised_departure(
         ``verbose`` is not provided in ``cmaes_kwargs``. ``0`` disables
         routine output, ``1`` shows runner prints only, and ``2`` enables
         CMA-ES verbose printing.
+    skip_fms : bool, optional
+        Keyword only. Stop after CMA-ES and return its route, without FMS.
+        Use it when a later stage applies FMS
+        (``scripts/swopp3/swopp3_apply_fms.py``), so that FMS runs once. The
+        result then has no separate ``cmaes_result``, and its ``comp_time_s``
+        covers the whole departure. By default False.
     **cmaes_kwargs
         Additional keyword arguments passed to :func:`routetools.cmaes.optimize`.
 
@@ -718,6 +734,17 @@ def run_optimised_departure(
             distance_nm=cmaes_distance_nm,
             comp_time_s=cmaes_comp_time_s,
         )
+        if skip_fms:
+            # A later stage applies FMS to this route: running it here too
+            # would refine the route twice.
+            if resolved_verbosity >= 1:
+                print()
+                print(
+                    f"    CMA-ES  E={energy_cmaes:.2f} MWh  "
+                    f"d={cmaes_distance_nm:.0f} nm  "
+                    f"t={cmaes_comp_time_s:.1f}s  (FMS skipped)"
+                )
+            return replace(cmaes_result, comp_time_s=_time.time() - t0)
         fms_t0 = _time.time()
         curve_fms, _ = optimize_fms(
             vectorfield=vectorfield,
@@ -876,7 +903,19 @@ def run_case(
         departures when appending to File A and File B.
     **cmaes_kwargs
         Extra arguments for CMA-ES (optimised cases only). Optimised cases
-        require ``vectorfield`` to be provided.
+        require ``vectorfield`` to be provided. They are passed to
+        :func:`run_optimised_departure`, so they may also set ``skip_fms``:
+        ``output_dir`` then gets the CMA-ES routes, and ``cmaes_output_dir``
+        must not be given.
+
+    Notes
+    -----
+    For optimised cases, ``output_dir`` and ``cmaes_output_dir`` get a
+    ``route_stage.json`` marker that records whether FMS refined their
+    routes (see :func:`routetools.swopp3_output.write_route_stage`). A
+    directory that records the other stage is refused before any output is
+    touched, and so is CMA-ES output into one that holds optimised routes but
+    no marker (they may be refined).
 
     Returns
     -------
@@ -888,6 +927,10 @@ def run_case(
     is_gc = case["strategy"] == "gc"
     results: list[DepartureResult] = []
     resolved_verbosity = _resolve_runner_verbosity(verbose, verbosity)
+    skip_fms = bool(cmaes_kwargs.get("skip_fms", False))
+    _check_output_dirs(output_dir, cmaes_output_dir, skip_fms=skip_fms)
+    if not is_gc:
+        _mark_route_stages(output_dir, cmaes_output_dir, skip_fms=skip_fms)
 
     output_path: Path | None = None
     cmaes_output_path: Path | None = None
@@ -902,11 +945,6 @@ def run_case(
         )
     if cmaes_output_dir is not None:
         cmaes_output_path = Path(cmaes_output_dir)
-        if (
-            output_path is not None
-            and cmaes_output_path.resolve() == output_path.resolve()
-        ):
-            raise ValueError("cmaes_output_dir must differ from output_dir")
         cmaes_completed = _prepare_case_output(
             case_id,
             cmaes_output_path,
@@ -1036,6 +1074,101 @@ def run_case(
 # ---------------------------------------------------------------------------
 # Incremental output writing
 # ---------------------------------------------------------------------------
+def _check_output_dirs(
+    output_dir: str | Path | None,
+    cmaes_output_dir: str | Path | None,
+    *,
+    skip_fms: bool,
+) -> None:
+    """Refuse an output folder pair that :func:`run_case` cannot write.
+
+    Raises
+    ------
+    ValueError
+        If ``skip_fms`` comes with a ``cmaes_output_dir`` (``output_dir``
+        already gets the CMA-ES routes), or if the two folders are the same.
+    """
+    if skip_fms and cmaes_output_dir is not None:
+        raise ValueError(
+            "cmaes_output_dir is redundant with skip_fms: output_dir already "
+            "holds the CMA-ES routes"
+        )
+    if (
+        output_dir is not None
+        and cmaes_output_dir is not None
+        and Path(cmaes_output_dir).resolve() == Path(output_dir).resolve()
+    ):
+        raise ValueError("cmaes_output_dir must differ from output_dir")
+
+
+def _mark_route_stages(
+    output_dir: str | Path | None,
+    cmaes_output_dir: str | Path | None,
+    *,
+    skip_fms: bool,
+) -> None:
+    """Record the route stage of the folders of an optimised case.
+
+    ``output_dir`` gets refined routes unless ``skip_fms``;
+    ``cmaes_output_dir`` gets CMA-ES routes. Both folders are checked before
+    either is marked, so a refusal touches nothing. This lets a later FMS
+    stage tell refined routes from CMA-ES routes.
+
+    Raises
+    ------
+    RouteStageError
+        If a folder records the other stage, or would get CMA-ES routes but
+        holds optimised routes of an unknown stage (see
+        :func:`_check_route_stage`).
+    """
+    stages = [(output_dir, not skip_fms), (cmaes_output_dir, False)]
+    roots = [(root, fms) for root, fms in stages if root is not None]
+    for root, fms_applied in roots:
+        _check_route_stage(root, fms_applied=fms_applied)
+    for root, fms_applied in roots:
+        write_route_stage(root, fms_applied=fms_applied)
+
+
+def _check_route_stage(output_dir: str | Path, *, fms_applied: bool) -> None:
+    """Check that *output_dir* can be marked with this run's route stage.
+
+    Marking unknown routes as refined is safe (the FMS stage refuses them),
+    but marking them as CMA-ES routes would let it refine them again.
+
+    Raises
+    ------
+    RouteStageError
+        If *output_dir* records the other stage, or if *fms_applied* is
+        false and *output_dir* has no marker but holds File A of an optimised
+        case: routes from a run that did not record whether FMS refined them.
+    """
+    recorded = read_route_stage(output_dir)
+    if recorded is not None and recorded != fms_applied:
+        raise RouteStageError(
+            f"{output_dir} holds routes with fms_applied={recorded}; write the "
+            f"routes with fms_applied={fms_applied} to another directory"
+        )
+    if not fms_applied and recorded is None:
+        optimised = [
+            case["name"] for case in SWOPP3_CASES.values() if case["strategy"] != "gc"
+        ]
+        found = sorted(
+            path.name
+            for name in optimised
+            for path in Path(output_dir).glob(f"{TEAM}-*-{name}.csv")
+        )
+        if found:
+            marker = shlex.quote(str(Path(output_dir) / ROUTE_STAGE_FILE))
+            raise RouteStageError(
+                f"{output_dir} holds optimised routes ({', '.join(found)}) from a "
+                f"run that did not record whether FMS refined them (no "
+                f"{ROUTE_STAGE_FILE}). Write to a new directory. If you know "
+                "that FMS did not refine them, as in a cmaes_output_dir written "
+                "before route stages were recorded, record that and run again:\n"
+                f"  printf '{{\"fms_applied\": false}}\\n' > {marker}"
+            )
+
+
 def _prepare_case_output(
     case_id: str,
     output_dir: Path,

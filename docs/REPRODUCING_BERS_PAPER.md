@@ -93,9 +93,16 @@ sbatch scripts/swopp3/hpc/swopp3_slurm_pacific_k15_p400.sh
 ```
 
 These launchers document the exact published settings but contain site-specific
-SLURM and data paths that must be adapted to the target server. After combining
-their completed case folders as `output/sweep_combined`, run the published FMS
-stage:
+SLURM and data paths that must be adapted to the target server. They run the
+SWOPP3 runner with `--skip-fms`, so `output/sweep_combined` holds CMA-ES routes
+and FMS is applied once, by the published FMS stage below. Without that flag
+the runner refines each route with its own FMS pass, and the stage below would
+refine it a second time. Each launcher records in `route_stage.json`, in its
+output folder, whether FMS refined the routes there; the FMS stage checks that
+record and refuses routes that FMS already refined. The record covers a whole
+folder, so check that both launchers' records say `{"fms_applied": false}`.
+Then combine their completed case folders, with one of the records, as
+`output/sweep_combined`, and run the published FMS stage:
 
 ```bash
 bash scripts/swopp3/run_fms_sweep_combined_strict.sh

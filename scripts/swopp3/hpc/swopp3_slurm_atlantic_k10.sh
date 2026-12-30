@@ -14,6 +14,10 @@
 # the pathological energy spikes observed in the Atlantic corridor with
 # wind×wave penalties (w=50, v=50).
 #
+# CMA-ES only (--skip-fms): the published FMS stage,
+# scripts/swopp3/run_fms_sweep_combined_strict.sh, refines these routes, so
+# FMS runs once.
+#
 # Submit:  sbatch scripts/swopp3/hpc/swopp3_slurm_atlantic_k10.sh
 # Monitor: squeue -u $USER
 
@@ -93,7 +97,8 @@ python scripts/swopp3/swopp3_run.py \
     --maxfevals "$MAXFEVALS" \
     --wind-penalty-weight "$WIND_PW" \
     --wave-penalty-weight "$WAVE_PW" \
-    --distance-penalty-weight "$DIST_PW"
+    --distance-penalty-weight "$DIST_PW" \
+    --skip-fms
 
 echo ""
 echo "======================================"

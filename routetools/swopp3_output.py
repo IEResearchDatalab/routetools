@@ -20,6 +20,10 @@ Naming convention::
 from __future__ import annotations
 
 import csv
+import errno
+import json
+import os
+import secrets
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -52,6 +56,10 @@ __all__ = [
     "write_file_b",
     "sailed_distance_nm",
     "waypoint_times",
+    "ROUTE_STAGE_FILE",
+    "RouteStageError",
+    "read_route_stage",
+    "write_route_stage",
 ]
 
 
@@ -361,3 +369,100 @@ def write_file_b(
                 }
             )
     return path
+
+
+# ---------------------------------------------------------------------------
+# Route stage marker
+# ---------------------------------------------------------------------------
+ROUTE_STAGE_FILE = "route_stage.json"
+# link() errors that mean the file system has no hard links
+_NO_HARD_LINKS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
+
+
+class RouteStageError(ValueError):
+    """A folder's route stage forbids an FMS stage, or its record is invalid."""
+
+
+def read_route_stage(output_dir: str | Path) -> bool | None:
+    """Return whether FMS refined the optimised routes in *output_dir*.
+
+    Reads ``route_stage.json``, written by :func:`write_route_stage`.
+    Returns ``None`` when the directory has no marker (older outputs, or
+    folders combined without it), so the stage is unknown.
+
+    Raises
+    ------
+    RouteStageError
+        If the marker is not JSON of the form ``{"fms_applied": true}`` or
+        ``{"fms_applied": false}``.
+    """
+    path = Path(output_dir) / ROUTE_STAGE_FILE
+    if not path.exists():
+        return None
+    expected = '{"fms_applied": true} or {"fms_applied": false}'
+    try:
+        value = json.loads(path.read_text())["fms_applied"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RouteStageError(f"{path} is not {expected}") from exc
+    if not isinstance(value, bool):
+        raise RouteStageError(f"{path} is not {expected}: fms_applied is {value!r}")
+    return value
+
+
+def write_route_stage(output_dir: str | Path, *, fms_applied: bool) -> Path:
+    """Record whether FMS refined the optimised routes in *output_dir*.
+
+    The SWOPP3 runner and ``scripts/swopp3/swopp3_apply_fms.py`` write it, so
+    that a later FMS stage can refuse routes that FMS already refined. The
+    record is written once: completed in a temporary file of its own, then
+    linked into place, which fails if another writer got there first. So a
+    reader never sees half of it, and of two writers with different stages
+    on one new directory, one is refused. (On a file system without hard
+    links the record replaces any other, so that guarantee does not hold.)
+    A directory that already records this stage is left as it is.
+
+    Raises
+    ------
+    TypeError
+        If *fms_applied* is not a bool.
+    RouteStageError
+        If *output_dir* already records the other stage (one directory must
+        not mix refined and unrefined routes), or holds an invalid record.
+    """
+    if not isinstance(fms_applied, bool):
+        raise TypeError(f"fms_applied must be a bool, got {fms_applied!r}")
+    recorded = read_route_stage(output_dir)
+    _refuse_other_stage(output_dir, recorded, fms_applied=fms_applied)
+    path = Path(output_dir) / ROUTE_STAGE_FILE
+    if recorded is not None:
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f".{ROUTE_STAGE_FILE}.{secrets.token_hex(8)}.partial")
+    try:
+        partial.write_text(json.dumps({"fms_applied": fms_applied}) + "\n")
+        try:
+            # Unlike a replace, a link never overwrites another writer's record
+            os.link(partial, path)
+        except FileExistsError:
+            pass  # another writer recorded a stage first: compared below
+        except OSError as exc:
+            if exc.errno not in _NO_HARD_LINKS:
+                raise
+            os.replace(partial, path)  # no two-writer guarantee without links
+    finally:
+        partial.unlink(missing_ok=True)
+    _refuse_other_stage(
+        output_dir, read_route_stage(output_dir), fms_applied=fms_applied
+    )
+    return path
+
+
+def _refuse_other_stage(
+    output_dir: str | Path, recorded: bool | None, *, fms_applied: bool
+) -> None:
+    """Raise if *output_dir* records the other route stage."""
+    if recorded is not None and recorded != fms_applied:
+        raise RouteStageError(
+            f"{output_dir} holds routes with fms_applied={recorded}; write the "
+            f"routes with fms_applied={fms_applied} to another directory"
+        )
