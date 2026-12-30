@@ -143,13 +143,13 @@ def table_computation_times(
 
             # Compute mean computation time
             df_nc = df_filtered.loc[~mask_td, "comp_time_cmaes"]
-            replacements[f"${wl}{cf}NC$"] = rf"{df_nc.mean():.0f} \pm {df_nc.std():.0f}"
+            replacements[f"${wl}{cf}NC$"] = rf"{df_nc.mean():.1f} \pm {df_nc.std():.1f}"
             df_yc = df_filtered.loc[mask_td, "comp_time_cmaes"]
-            replacements[f"${wl}{cf}YC$"] = rf"{df_yc.mean():.0f} \pm {df_yc.std():.0f}"
+            replacements[f"${wl}{cf}YC$"] = rf"{df_yc.mean():.1f} \pm {df_yc.std():.1f}"
             df_nf = df_filtered.loc[~mask_td, "comp_time_fms"]
-            replacements[f"${wl}{cf}NF$"] = rf"{df_nf.mean():.0f} \pm {df_nf.std():.0f}"
+            replacements[f"${wl}{cf}NF$"] = rf"{df_nf.mean():.1f} \pm {df_nf.std():.1f}"
             df_yf = df_filtered.loc[mask_td, "comp_time_fms"]
-            replacements[f"${wl}{cf}YF$"] = rf"{df_yf.mean():.0f} \pm {df_yf.std():.0f}"
+            replacements[f"${wl}{cf}YF$"] = rf"{df_yf.mean():.1f} \pm {df_yf.std():.1f}"
 
     # LaTeX table template
     latex_template = LATEX_COMPUTATION_TIMES

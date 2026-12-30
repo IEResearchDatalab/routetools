@@ -22,7 +22,6 @@ the hook is not used.
 """
 
 import inspect
-import time
 from collections.abc import Callable
 from functools import lru_cache
 from typing import Any, Protocol
@@ -33,6 +32,7 @@ import matplotlib.pyplot as plt
 import typer
 from jax import grad, jacfwd, jacrev, jit, vmap
 
+from routetools._timing import CompileTimer
 from routetools.cost import cost_function
 from routetools.land import Land
 from routetools.vectorfield import vectorfield_fourvortices
@@ -994,10 +994,16 @@ def optimize_fms(
 
     Returns
     -------
-    jnp.ndarray
-        Optimized curve with shape L x 2
+    tuple[jnp.ndarray, dict[str, Any]]
+        Optimized curves with shape num_curves x L x 2, and a dict with their
+        ``cost``, the number of iterations ``niter``, ``comp_time``, the wall
+        time in seconds, ``compile_time``, the part of it that JAX spent
+        tracing and compiling, and ``run_time``, the rest. With the built-in
+        cost, FMS builds new jitted solvers on every call, so every such call
+        pays compilation; a custom cost reuses them.
     """
-    start = time.time()
+    # comp_time is the wall time; compile_time is the part JAX spent compiling
+    timer = CompileTimer().start()
 
     # Initialize solution
     if (src is not None) and (dst is not None):
@@ -1169,15 +1175,23 @@ def optimize_fms(
         if verbose and (idx % 500 == 0 or idx == 1):
             print(f"FMS - Iteration {idx}, cost: {cost_now.min():.4f}")
 
+    # Wait for the last updates before timing; a NumPy curve that ran no
+    # iteration is still a NumPy array, with nothing to wait for.
+    for best in (curve_best, cost_best):
+        if isinstance(best, jax.Array):
+            best.block_until_ready()
+    timer.stop()
     if verbose:
         print("FMS - Number of iterations:", idx)
-        print("FMS - Optimization time:", time.time() - start)
+        print("FMS - Optimization time:", timer.wall_time)
         print("FMS - Fuel cost:", cost_best.min())
 
     dict_fms = {
         "cost": cost_best.tolist(),
         "niter": idx,
-        "comp_time": int(round(time.time() - start)),
+        "comp_time": timer.wall_time,  # seconds, compilation included
+        "compile_time": timer.compile_time,  # seconds JAX spent compiling
+        "run_time": timer.run_time,  # comp_time - compile_time
     }
 
     return curve_best, dict_fms
